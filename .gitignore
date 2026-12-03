@@ -5,3 +5,8 @@
 # Test artifacts — regenerate with scripts/test_*_lyrics.py
 flac-lyrics-test/
 mp3-lyrics-test/
+
+bundle.js
+storage/
+*.orig
+*.rej
