@@ -66,7 +66,7 @@ _APP_ID_RE = re.compile(
 # utimezone reference — that identifier is the last path segment of a
 # matching timezone entry.
 _SEED_RE = re.compile(
-    r'[a-z]\.initialSeed\("(\w+)",window\.utimezone\.([a-zA-Z_]+)\)'
+    r'[a-z]\.initialSeed\("([\w=]+)",window\.utimezone\.([a-zA-Z_]+)\)'
 )
 
 # Timezone entries look like
@@ -75,7 +75,7 @@ _SEED_RE = re.compile(
 # `America/Argentina/Buenos_Aires`; we compare on the trailing
 # segment against the seed identifier above.
 _TZ_ENTRY_RE = re.compile(
-    r'name:"([^"]+)",info:"(\w+)",extras:"(\w+)"'
+    r'name:"([^"]+)",info:"([^"]+)",extras:"([^"]+)"'
 )
 
 
@@ -125,55 +125,61 @@ def _extract_app_id(bundle_text: str) -> str:
     return match.group(1)
 
 
-def _derive_app_secret(bundle_text: str) -> str:
+def _derive_app_secrets(bundle_text: str) -> list[str]:
     """
-    Deterministic derivation from seed + info + extras.
+    Derive candidate app_secret values from every seed in the bundle,
+    mirroring the reference tool's algorithm:
 
-    There is exactly one matching timezone entry for the seed's
-    identifier. If zero matches, the bundle format changed. If more
-    than one matches (should not happen — timezone names are unique),
-    the first is used; a duplicate implies a corrupt or tampered
-    bundle, which validation will catch.
+      - one seed per timezone entry
+      - combine seed + info + extras
+      - strip the final 44 characters (not bytes) of the base64 string
+      - base64-decode; skip candidates that fail to decode
+
+    Returns a list of candidate secrets in bundle order. The caller
+    validates each in turn; the reference tool returns the first that
+    Qobuz accepts.
     """
-    seed_match = _SEED_RE.search(bundle_text)
-    if not seed_match:
+    # Wider than \w+ so a seed containing '=' is not truncated.
+    seed_matches = _SEED_RE.findall(bundle_text)
+    if not seed_matches:
         raise CredentialError(
             "Could not find initialSeed in the bundle. The bundle "
             "format may have changed; check "
             "QobuzDL/Qobuz-AppID-Secret-Tool for a current algorithm."
         )
-    seed_str, seed_tz_last = seed_match.group(1), seed_match.group(2)
 
-    combined: Optional[str] = None
+    # Map lowercased trailing timezone segment -> (info, extras).
+    tz_map: dict[str, tuple[str, str]] = {}
     for full_name, info, extras in _TZ_ENTRY_RE.findall(bundle_text):
-        last = full_name.rsplit("/", 1)[-1]
-        if last == seed_tz_last:
-            combined = seed_str + info + extras
-            break
+        key = full_name.rsplit("/", 1)[-1].lower()
+        tz_map[key] = (info, extras)
 
-    if combined is None:
+    candidates: list[str] = []
+    for seed_str, seed_tz_last in seed_matches:
+        key = seed_tz_last.lower()
+        entry = tz_map.get(key)
+        if entry is None:
+            continue
+        info, extras = entry
+        combined = seed_str + info + extras
+
+        # Reference tool behaviour: strip 44 chars from the
+        # base64 string, then decode. Embedded '=' makes the
+        # decode fail for some seeds; those are skipped.
+        stripped = combined[:-44]
+        try:
+            decoded = base64.b64decode(stripped).decode("utf-8")
+        except Exception:
+            continue
+        if decoded:
+            candidates.append(decoded)
+
+    if not candidates:
         raise CredentialError(
-            f"Could not find info/extras for seed timezone "
-            f"{seed_tz_last!r} in the bundle."
+            "No candidate app_secret could be derived from the "
+            "bundle's seeds. The bundle format may have changed."
         )
-
-    try:
-        decoded = base64.b64decode(combined).decode("utf-8")
-    except Exception as exc:
-        raise CredentialError(
-            f"Failed to base64-decode the combined secret: {exc}"
-        ) from exc
-
-    # Strip the trailing 44 bytes per the reference tool. The result
-    # is the current production app_secret string.
-    app_secret = decoded[:-44]
-    if not app_secret:
-        raise CredentialError(
-            "Derived app_secret is empty — combined secret was too "
-            "short after stripping the last 44 bytes."
-        )
-    return app_secret
-
+    return candidates
 
 def _validate(
     app_id: str,
@@ -264,12 +270,23 @@ def fetch_current_credentials(
     try:
         bundle_text = _fetch_bundle_text(http, timeout=timeout)
         app_id = _extract_app_id(bundle_text)
-        app_secret = _derive_app_secret(bundle_text)
+        candidates = _derive_app_secrets(bundle_text)
 
         if validate:
-            _validate(app_id, app_secret, http=http, timeout=timeout)
+            last_error: CredentialError | None = None
+            for secret in candidates:
+                try:
+                    _validate(app_id, secret, http=http, timeout=timeout)
+                    return AppCredentials(app_id=app_id, app_secret=secret)
+                except CredentialError as exc:
+                    last_error = exc
+                    continue
+            raise CredentialError(
+                f"All {len(candidates)} derived secrets were rejected by "
+                f"Qobuz. Last error: {last_error}"
+            )
 
-        return AppCredentials(app_id=app_id, app_secret=app_secret)
+        return AppCredentials(app_id=app_id, app_secret=candidates[0])
     finally:
         if owns_http:
             http.close()
