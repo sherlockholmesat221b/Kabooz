@@ -36,12 +36,15 @@ cli = [
     "typer>=0.9",
     "rich>=13",
 ]
+stream = [
+    "cryptography>=41",
+]
 dev = [
     "pytest>=8",
     "respx>=0.21",
 ]
 all = [
-    "kabooz[cli,dev]",
+    "kabooz[cli,stream,dev]",
 ]
 
 [project.urls]

@@ -22,6 +22,7 @@ class CredentialsConfig:
     app_id:     str = ""
     app_secret: str = ""
     pool:       str = ""
+    session_cache_path: str = ""   # "" → default under _CONFIG_DIR
 
 
 @dataclass
@@ -37,6 +38,7 @@ class DownloadConfig:
     external_downloader: str   = ""
     read_timeout:        float = 300.0
     connect_timeout:     float = 10.0
+    use_stream_v2:       bool  = False
 
 
 @dataclass
@@ -172,6 +174,8 @@ def validate_config(cfg: QobuzConfig) -> None:
         )
     if not isinstance(d.fix_flac_md5, bool):
         raise ConfigError("download.fix_flac_md5 must be true or false.")
+    if not isinstance(d.use_stream_v2, bool):
+        raise ConfigError("download.use_stream_v2 must be true or false.")
     if d.read_timeout <= 0:
         raise ConfigError(f"download.read_timeout={d.read_timeout} must be > 0.")
     if d.connect_timeout <= 0:
@@ -265,9 +269,13 @@ def load_config(path: Path = _CONFIG_PATH) -> QobuzConfig:
             app_id     = c.get("app_id",     cfg.credentials.app_id),
             app_secret = c.get("app_secret", cfg.credentials.app_secret),
             pool       = c.get("pool",       cfg.credentials.pool),
+            session_cache_path = c.get(
+                "session_cache_path", cfg.credentials.session_cache_path,
+            ),
         )
 
         d = raw.get("download", {})
+
         cfg.download = DownloadConfig(
             output_dir          = d.get("output_dir",          cfg.download.output_dir),
             quality             = d.get("quality",             cfg.download.quality),
@@ -280,6 +288,7 @@ def load_config(path: Path = _CONFIG_PATH) -> QobuzConfig:
             external_downloader = d.get("external_downloader", cfg.download.external_downloader),
             read_timeout        = d.get("read_timeout",        cfg.download.read_timeout),
             connect_timeout     = d.get("connect_timeout",     cfg.download.connect_timeout),
+            use_stream_v2       = d.get("use_stream_v2",       cfg.download.use_stream_v2),
         )
 
         t = raw.get("tagging", {})

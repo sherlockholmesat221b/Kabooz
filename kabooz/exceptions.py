@@ -113,3 +113,13 @@ class SignatureError(APIError):
       3. Or wait — Qobuz occasionally returns this transiently
     """
     pass
+
+class StreamV2Error(APIError):
+    """
+    The stream-v2 pipeline failed (session start, file URL, manifest
+    parse, decryption, or segment assembly).
+
+    Distinct from the legacy URL/download errors so callers can tell
+    which pipeline ran. Never raised by the legacy Downloader path.
+    """
+    pass
