@@ -981,3 +981,55 @@ post-mortem so future-me does not repeat.
 
 - [ ] **Feature #5 remaining:** quality fine-tuning (constrain
       max bit depth / sample rate), external_processor shell hook.
+
+
+### 2026-12-04
+**Author**: sherlockholmesat221b
+**Commits Made**: 4313a53..9681742
+
+#### DONE
+- [x] Stream v2 pipeline wired into `track` and `album` downloads.
+      `--stream-v2` flag, opt-in, no silent fallback to legacy.
+- [x] `auth/bundle.py` derivation fixed: case-insensitive timezone
+      match, iterates over every seed validating each candidate,
+      strips 44 chars (not bytes) from the base64 string, widens seed
+      regex to `[\w=]+`. Matches the reference tool on the current
+      bundle.
+- [x] `kabooz login` derives credentials from the web bundle when
+      absent; `--refresh-credentials` forces re-derivation.
+- [x] 24 hermetic tests: crypto KATs (HKDF, CBC unwrap, non-NIST
+      CTR-64 overflow), session cache miss / hit / stale retry,
+      v2-vs-legacy dispatch invariant, per-track isolation in
+      `download_album`.
+
+#### NOTES
+- `start_session` places `request_ts`/`request_sig` in the query
+  string, not the form body. The server validates timestamp presence
+  before reading the body — the reference tool's body-only placement
+  fails with `Missing Request Timestamp parameter (request_ts)`.
+- `resolve_stream_v2` retries once on `InvalidCredentialsError` with
+  a fresh `session_id`. Session cache is fingerprinted by
+  `app_secret`, so `--refresh-credentials` invalidates it correctly.
+  The retry refreshes the session only, never app credentials.
+- `url --stream-v2` dropped from the plan. v2 produces a template
+  plus N encrypted segments, not a single CDN URL. `url`'s contract
+  cannot be honestly fulfilled; recorded as a deviation in
+  `docs/qobuz-api.md` §6.11.
+- `download_album`'s `on_track_done` was pre-existing dead code that
+  fired once at album end and raised `UnboundLocalError` when every
+  track failed. Fixed as part of commit 25a82a9 — moving it inside
+  the loop is a legacy behaviour change, flagged in the changelog.
+- Several transient failures during development (`UnboundLocalError`,
+  `AttributeError`, silent legacy fallback) traced to piecemeal
+  assembly of `resolve_stream_v2` and the `download_album` v2 branch
+  without syntax-checking between edits. Running
+  `python -c "import kabooz"` after each edit would have caught most
+  of them without a network round-trip.
+
+#### BUGS
+- Transient SSL handshake timeouts during segment download (2 of 8
+  tracks in one album run, 0 of 8 on a rerun). Per-track isolation
+  handled them correctly (album continued, `agg.failed` recorded
+  both). No retry at the segment level — may want
+  `httpx.HTTPTransport(retries=N)` in `segments.py` before release
+  if this proves reproducible on slower networks.

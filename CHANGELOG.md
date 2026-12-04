@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Stream v2 pipeline: `--stream-v2` on `track` and `album`. Opt-in;
+  requires `pip install 'kabooz[stream]'` (adds `cryptography>=41`).
+  Segments are downloaded, decrypted, and assembled locally; output
+  is PCM-identical to the legacy path. Config:
+  `download.use_stream_v2` (default `false`),
+  `credentials.session_cache_path` (default
+  `~/.config/qobuz/stream_v2_session.json`).
+- `kabooz login` derives `app_id`/`app_secret` from the web player
+  bundle when neither flag, environment variable, nor config provides
+  them. `--refresh-credentials` forces re-derivation.
+- `StreamV2Error(APIError)` — distinguishes v2 pipeline failures from
+  legacy download errors.
+
+### Fixed
+
+- `auth/bundle.py`: timezone comparison is now case-insensitive, and
+  the derivation iterates over every seed, returning the first
+  candidate Qobuz accepts. The previous implementation stopped at the
+  London seed, whose derived secret Qobuz rejects with "Invalid
+  Request Signature parameter (request_sig)".
+- `download_album`: `on_track_done` fires per track instead of once
+  at album end. The previous placement raised `UnboundLocalError`
+  when every track failed.
+
+### Internal
+
+- Ported from `tools/qobuz_stream_test.py` with typed signatures:
+  `kabooz/download/crypto.py` (HKDF, AES-CBC unwrap, AES-128-CTR
+  with WebCrypto `length:64` counter semantics),
+  `kabooz/download/segments.py` (pipelined download → decrypt →
+  assemble), `kabooz/models/stream_v2.py` (`StreamV2Manifest`).
+- `kabooz/client.py`: `start_session`, `get_file_url_v2`,
+  `refresh_credentials`. Signed v2 endpoints use
+  `request_ts`/`request_sig` in the query string — the server
+  validates timestamp presence before reading the form body.
+- `kabooz/session/streaming.py`: `resolve_stream_v2` caches session
+  state on disk, fingerprinted by `app_secret`, retrying once with a
+  fresh session on `InvalidCredentialsError`. The retry refreshes the
+  session only — app credentials are untouched.
+- New tests: `tests/test_crypto.py` (crypto KATs including the
+  non-NIST CTR-64 overflow case), `tests/test_stream_v2_dispatch.py`
+  (v2 never touches legacy URL resolver; legacy never touches v2
+  helper), additions to `tests/test_session_streaming.py` (session
+  cache miss / hit / stale retry) and `tests/test_session_downloads.py`
+  (per-track isolation, per-track `on_track_done`).
+
 ## 0.2.0
 
 ### Breaking changes

@@ -480,6 +480,35 @@ is used, extract with `ffmpeg -i in.m4a -c:a flac out.flac` (decode
 + re-encode; PCM is preserved exactly). The non-wrapper path avoids
 this entirely.
 
+### 6.11 Client download pipeline
+
+The client downloads segments with two concurrent HTTP workers and one
+concurrent decryption worker, with a bounded work queue between them.
+These are rationale choices, not benchmarked optima:
+
+- **2 downloaders.** CDN latency dominates; 2 connections saturate the
+  per-edge TCP window without opening enough parallel connections to
+  draw attention from CDN rate-limit heuristics.
+- **1 decrypter.** AES-128-CTR over `mdat` payloads is CPU-bound but
+  fast relative to HTTP round-trips. A second decrypter would idle.
+- **Queue depth 3.** One segment being downloaded, one queued, one
+  being decrypted — the pipeline stays full with at most 3 segments
+  in flight. Peak disk usage is ~4 segments (queue + in-flight
+  download + in-flight decryption + init).
+
+Resumability is file-existence based. `seg_NNN.dec` exists → skip;
+`seg_NNN.raw` exists → decrypt only; neither → download from scratch.
+A `.partial` file left by an interrupted write is deleted on next run.
+Assembly concatenates `.dec` files in order and is not itself
+resumable — a crash during assembly reruns assembly from the
+already-decrypted segments.
+
+A future `stream-manifest` command may expose the raw `/file/url`
+response as JSON. `url --stream-v2` was considered and rejected: v2
+produces a `url_template` plus N encrypted segments, not a single CDN
+URL, and `url`'s contract (one line, directly fetchable by
+`curl`/`wget`) cannot be honestly fulfilled.
+
 ---
 
 ## 7. Reporting
