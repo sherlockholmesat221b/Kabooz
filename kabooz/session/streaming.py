@@ -90,3 +90,105 @@ class StreamingMixin:
     def report_stream_cancel(self, track_id: str | int) -> None:
         """Report that track_id was cancelled/skipped before finishing."""
         self._reporter.cancel(str(track_id))
+
+    def resolve_stream_v2(
+        self,
+        track_id: str | int,
+        quality: Quality = Quality.HI_RES,
+    ):
+        """
+        Resolve a track to a StreamV2Manifest for the stream-v2 pipeline.
+
+        Caches ``session_id`` and ``infos`` from /session/start under
+        ``credentials.session_cache_path`` (default
+        ``~/.config/qobuz/stream_v2_session.json``) so repeated
+        resolutions in the same album/playlist download reuse one
+        session. The cache is invalidated when the app_secret changes
+        (fingerprinted).
+
+        Sets ``self._v2_session_infos`` so the v2 branch in
+        ``download_track`` can pass it to ``make_decrypt_fn`` without a
+        second round-trip.
+
+        Never auto-refreshes credentials on 401/403 — the caller decides
+        whether to re-run ``login --refresh-credentials``.
+        """
+        import hashlib
+        import json
+        from pathlib import Path
+        from ..config import _SESSION_PATH
+        from ..exceptions import StreamV2Error, InvalidCredentialsError
+        from ..models.stream_v2 import StreamV2Manifest
+
+        cfg = self.config
+        cache_path = (
+            Path(cfg.credentials.session_cache_path).expanduser()
+            if cfg.credentials.session_cache_path
+            else _SESSION_PATH.parent / "stream_v2_session.json"
+        )
+
+        secret_fp = hashlib.sha256(
+            self.client._credentials.app_secret.encode("utf-8")
+        ).hexdigest()[:16]
+
+        session_id: Optional[str] = None
+        infos: Optional[str] = None
+        if cache_path.exists():
+            try:
+                data = json.loads(cache_path.read_text())
+                if data.get("secret_fingerprint") == secret_fp:
+                    session_id = data.get("session_id")
+                    infos = data.get("infos")
+            except (OSError, ValueError):
+                pass
+
+        if not session_id or not infos:
+            resp = self.client.start_session()
+            session_id = resp.get("session_id")
+            infos = resp.get("infos")
+            if not session_id or not infos:
+                raise StreamV2Error(
+                    "start_session() returned no session_id or infos"
+                )
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps({
+                "session_id": session_id,
+                "infos": infos,
+                "expires_at": resp.get("expires_at"),
+                "secret_fingerprint": secret_fp,
+            }))
+
+        self._v2_session_infos = infos
+
+        try:
+            resp = self.client.get_file_url_v2(
+                str(track_id), int(quality), session_id,
+            )
+        except InvalidCredentialsError:
+            # Cached session_id is likely stale (Qobuz session lifetime
+            # is not exposed in a stable field). Invalidate the cache,
+            # start one fresh session, and retry once. This refreshes
+            # the *session*, not app credentials — the app_secret is
+            # untouched and no login prompt occurs.
+            cache_path.unlink(missing_ok=True)
+            self._v2_session_infos = None
+            resp_session = self.client.start_session()
+            session_id = resp_session.get("session_id")
+            infos = resp_session.get("infos")
+            if not session_id or not infos:
+                raise StreamV2Error(
+                    "start_session() returned no session_id or infos"
+                )
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps({
+                "session_id": session_id,
+                "infos": infos,
+                "expires_at": resp_session.get("expires_at"),
+                "secret_fingerprint": secret_fp,
+            }))
+            self._v2_session_infos = infos
+            resp = self.client.get_file_url_v2(
+                str(track_id), int(quality), session_id,
+            )
+
+        return StreamV2Manifest.from_response(resp)

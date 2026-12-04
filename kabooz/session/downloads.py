@@ -17,15 +17,18 @@ import shutil
 import hashlib
 from pathlib import Path
 from typing import Any, Callable, Optional
+from contextlib import nullcontext
 
 import httpx
 
 from ..dev import dev_log
 from ..download.downloader import Downloader, DownloadResult, GoodieResult
-from ..download.naming import sanitize
+from ..download.naming import resolve_track_path, sanitize
+from ..download.crypto import make_decrypt_fn
+from ..download.segments import fetch_decrypt_assemble
 from ..exceptions import (
     APIError, NotFoundError, NotStreamableError, PoolModeError,
-    TokenExpiredError, InvalidCredentialsError, NoAuthError,
+    TokenExpiredError, InvalidCredentialsError, NoAuthError, StreamV2Error,
 )
 from ..models.album import Album
 from ..models.track import Track
@@ -367,6 +370,95 @@ class DownloadsMixin:
             result.path.rename(final)
             result.path = final
 
+    def _download_track_v2_bytes(
+        self,
+        track_obj: Track,
+        quality: Quality,
+        dest: Path,
+        album: Optional[Album],
+        template: str,
+        on_progress: Optional[ProgressCallback] = None,
+    ) -> DownloadResult:
+        """
+        Download a track via stream-v2, returning a DownloadResult ready
+        for ``_post_download``. Handles path resolution, assembly, and
+        the .part demotion so the existing tagging pipeline runs
+        unchanged.
+
+        Does NOT fall back to legacy — a v2 failure raises StreamV2Error.
+        """
+        manifest = self.resolve_stream_v2(str(track_obj.id), quality)
+        session_infos = getattr(self, "_v2_session_infos", None)
+        if not session_infos:
+            raise StreamV2Error(
+                "stream-v2 session infos missing after resolve_stream_v2"
+            )
+
+        mt = manifest.mime_type.lower()
+        extension = ".flac"
+        if "mpeg" in mt or "mp3" in mt:
+            extension = ".mp3"
+
+        is_multi_disc = (
+            album is not None
+            and album.media_count is not None
+            and album.media_count > 1
+        )
+        final_path = resolve_track_path(
+            track=track_obj,
+            dest_dir=dest,
+            extension=extension,
+            album=album,
+            is_multi_disc=is_multi_disc,
+            bit_depth=manifest.bits_depth,
+            sampling_rate=manifest.sampling_rate,
+            template=template,
+        )
+
+        if final_path.exists():
+            size = final_path.stat().st_size
+            if on_progress:
+                on_progress(size, size)
+            return DownloadResult(
+                path=final_path, bytes_written=0, total_bytes=size,
+                skipped=True,
+            )
+
+        # fetch_decrypt_assemble writes to <output>.part and renames on
+        # success. Pass <final>.part so its rename lands at the .part
+        # path _post_download expects. The intermediate <final>.part.part
+        # is renamed atomically and never observed.
+        part_path = final_path.with_name(final_path.name + ".part")
+
+        decrypt_fn = make_decrypt_fn(
+            manifest,
+            session_infos=session_infos,
+            app_secret_hex=self.client._credentials.app_secret,
+            use_mp4_wrapper=False,
+        )
+
+        v2_progress = None
+        if on_progress is not None:
+            def v2_progress(downloaded: int, decrypted: int, total: int) -> None:
+                on_progress(decrypted, total)
+
+        try:
+            fetch_decrypt_assemble(
+                manifest,
+                part_path,
+                decrypt_fn=decrypt_fn,
+                on_progress=v2_progress,
+            )
+        except Exception as exc:
+            raise StreamV2Error(
+                f"stream-v2 pipeline failed for track {track_obj.id}: {exc}"
+            ) from exc
+
+        size = part_path.stat().st_size
+        return DownloadResult(
+            path=part_path, bytes_written=size, total_bytes=size,
+        )
+
     def download_track(
         self,
         url_or_id:         str,
@@ -392,6 +484,19 @@ class DownloadsMixin:
         ext_dl = external_downloader or cfg.download.external_downloader
 
         track_obj = self.client.get_track(track_id)
+        if cfg.download.use_stream_v2:
+            result = self._download_track_v2_bytes(
+                track_obj, q, dest, None, tmpl,
+                on_progress=on_progress,
+            )
+            return self._post_download(
+                result, track_obj, None,
+                embed_cover=embed_cover,
+                fetch_lyrics_flag=fetch_lyrics_flag,
+                save_cover_file=save_cover_file,
+                cover_size=cover_size,
+                sidecar_size=sidecar_size,
+            )
         url_info  = self.client.get_track_url(track_id, quality=q)
 
         with Downloader(
@@ -507,33 +612,35 @@ class DownloadsMixin:
 
                 try:
                     track_obj = self.client.get_track(str(summary.id))
-                    url_info  = self.client.get_track_url(str(track_obj.id), quality=q)
+                    if cfg.download.use_stream_v2:
+                        dl_result = self._download_track_v2_bytes(
+                            track_obj, q, dest, album_obj, tmpl,
+                            on_progress=on_progress,
+                        )
+                    else:
+                        url_info = self.client.get_track_url(
+                            str(track_obj.id), quality=q,
+                        )
+                        dl_result = dl.download_track(
+                            track=track_obj, url_info=url_info,
+                            dest_dir=dest, album=album_obj,
+                            on_progress=on_progress,
+                            connections=connections,
+                        )
                 except (NotStreamableError, APIError, httpx.TransportError) as exc:
                     _reason = str(exc)
                     agg.failed.append(f"{summary.title} — {_reason}")
                     if on_track_fail:
                         on_track_fail(summary.title, _reason)
                     continue
-                except (APIError, httpx.TransportError) as exc:
-                    _title = getattr(summary, "display_title", getattr(summary, "title", str(summary.id)))
+                except Exception as exc:
+                    _title = getattr(summary, "display_title",
+                                     getattr(summary, "title", str(summary.id)))
                     dev_log(f"[red]track {summary.id} error: {exc}[/red]")
                     _reason = f"{type(exc).__name__}: {exc}"
                     agg.failed.append(f"{_title} — {_reason}")
                     if on_track_fail:
                         on_track_fail(_title, _reason)
-                    continue
-                try:
-                    dl_result = dl.download_track(
-                        track=track_obj, url_info=url_info,
-                        dest_dir=dest, album=album_obj, on_progress=on_progress,
-                        connections=connections,
-                    )
-                except Exception as exc:
-                    dev_log(f"[red]track {track_obj.id} download error: {exc}[/red]")
-                    _reason = f"{type(exc).__name__}: {exc}"
-                    agg.failed.append(f"{track_obj.display_title} — {_reason}")
-                    if on_track_fail:
-                        on_track_fail(track_obj.display_title, _reason)
                     continue
 
                 tdr = self._post_download(
@@ -550,8 +657,8 @@ class DownloadsMixin:
                     agg.mb_attempted += 1
                     if tdr.mb_enriched:
                         agg.mb_succeeded += 1
-            if on_track_done:
-                on_track_done(tdr)
+                if on_track_done:
+                    on_track_done(tdr)
 
             if download_goodies and album_obj.goodies:
                 album_dir = dest

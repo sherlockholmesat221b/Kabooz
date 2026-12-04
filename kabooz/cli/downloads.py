@@ -39,6 +39,8 @@ def track(
     lyrics:     Optional[bool] = typer.Option(None,  "--lyrics/--no-lyrics"),
     cover:      Optional[bool] = typer.Option(None,  "--cover/--no-cover"),
     save_cover: Optional[bool] = typer.Option(None,  "--save-cover/--no-save-cover"),
+    stream_v2: bool = typer.Option(False, "--stream-v2",
+        help="Use the stream-v2 pipeline (opt-in; requires cryptography)"),
     connections: Optional[int] = typer.Option(None, "-x", "--connections",
         help="Byte-range chunks per track (default from config)"),
     no_chunks: bool = typer.Option(False, "--no-chunks",
@@ -51,8 +53,11 @@ def track(
 ) -> None:
     """Download a single track."""
     cfg  = _cfg()
+    if stream_v2:
+        cfg.download.use_stream_v2 = True
     q    = _quality(quality)
     sess = _session(cfg)
+    sess.config.download.use_stream_v2 = stream_v2
 
     with _make_progress() as prog:
         task = prog.add_task("[dim]Downloading…[/dim]", total=None)
@@ -118,11 +123,16 @@ def album(
         help="Filter to this disc; --start/--end become per-disc indices"),
     no_warnings: bool = typer.Option(False, "--no-warnings",
         help="Suppress harmless range warnings"),
+    stream_v2: bool = typer.Option(False, "--stream-v2",
+        help="Use the stream-v2 pipeline (requires 'kabooz[stream]')"),
 ) -> None:
     """Download a full album."""
     cfg  = _cfg()
+    if stream_v2:
+        cfg.download.use_stream_v2 = True
     q    = _quality(quality)
     sess = _session(cfg)
+    sess.config.download.use_stream_v2 = stream_v2
 
     # current_task holds the Rich task ID for the active track's progress bar.
     # We use a list as a mutable container so the closures below can mutate it.
