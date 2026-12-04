@@ -11,6 +11,7 @@ import httpx
 
 from .auth.credentials import AppCredentials, TokenPool
 from .auth.session import AuthSession
+from .auth.bundle import fetch_current_credentials
 from .exceptions import (
     APIError,
     AuthError,
@@ -435,6 +436,107 @@ class QobuzClient:
         sig = hashlib.md5(canonical.encode("utf-8"), usedforsecurity=False).hexdigest()
         return ts, sig
 
+    # ── Signed API v2 endpoints ────────────────────────────────────────────
+
+    _SIG_EXCLUDED_KEYS = frozenset({
+        "request_ts", "request_sig", "app_id",
+        "user_auth_token", "session_id",
+    })
+
+    def _sign_params(self, leaf: str, params: dict, ts: str) -> str:
+        """
+        Generic Qobuz signature: md5(leaf + sorted-kv + ts + app_secret).
+        Keys in _SIG_EXCLUDED_KEYS are omitted from sorted-kv. Each
+        key-value pair is concatenated without a separator.
+        """
+        pairs = "".join(
+            f"{k}{params[k]}"
+            for k in sorted(params)
+            if k not in self._SIG_EXCLUDED_KEYS
+        )
+        canonical = f"{leaf}{pairs}{ts}"
+        return hashlib.md5(
+            (canonical + self._credentials.app_secret).encode("utf-8"),
+            usedforsecurity=False,
+        ).hexdigest()
+
+    def start_session(self, profile: str = "qbz-1") -> dict:
+        """
+        Open a stream-v2 session. Returns the raw JSON response, including
+        ``session_id`` and ``infos`` (needed downstream for HKDF).
+
+        Signed over the request body (``profile``) per the handoff, but
+        ``request_ts`` and ``request_sig`` go in the query string — the
+        server validates their presence before it reads the form body, so
+        body-only placement fails with
+        "Missing Request Timestamp parameter (request_ts)".
+        """
+        if not self.session:
+            raise NoAuthError("start_session() requires authentication.")
+
+        ts = str(int(time.time()))
+        body: dict[str, str] = {"profile": profile}
+        sig = self._sign_params("sessionstart", body, ts)
+
+        response = self._http.post(
+            "/session/start",
+            params={
+                "app_id": self._credentials.app_id,
+                "user_auth_token": self.session.user_auth_token,
+                "request_ts": ts,
+                "request_sig": sig,
+            },
+            data=body,
+        )
+        return self._handle_response(response)
+
+    def get_file_url_v2(
+        self,
+        track_id: str | int,
+        format_id: int,
+        session_id: str,
+    ) -> dict:
+        """
+        Resolve a track to a stream-v2 manifest.
+
+        Signed over the query (leaf 'fileurl'). session_id goes in the
+        X-Session-Id header, never in the query — putting it in the
+        query breaks the signature.
+        """
+        if not self.session:
+            raise NoAuthError("get_file_url_v2() requires authentication.")
+
+        params = {
+            "track_id":  str(track_id),
+            "format_id": int(format_id),
+            "intent":    "stream",
+        }
+        ts = str(int(time.time()))
+        sig = self._sign_params("fileurl", params, ts)
+        params["request_ts"]  = ts
+        params["request_sig"] = sig
+
+        headers = {
+            "X-User-Auth-Token": self.session.user_auth_token,
+            "X-Session-Id":      session_id,
+        }
+        response = self._http.get("/file/url", params=params, headers=headers)
+        return self._handle_response(response)
+
+    def refresh_credentials(self, *, validate: bool = True) -> AppCredentials:
+        """
+        Derive current app_id/app_secret from the Qobuz web bundle and
+        replace this client's in-memory credentials. Returns the new
+        AppCredentials so the caller can persist them (e.g. via
+        kabooz.config.save_config).
+
+        Does NOT write anything to disk. Auto-refresh is deliberately
+        not called from any failure path — see bundle.py docstring.
+        """
+        creds = fetch_current_credentials(validate=validate)
+        self._credentials = creds
+        self._http.headers["X-App-Id"] = creds.app_id
+        return creds
 
     # ── Catalog — single-item fetches ──────────────────────────────────────
 
