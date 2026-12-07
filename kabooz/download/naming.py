@@ -125,7 +125,11 @@ def _build_context(
     albumartist = album.artist.name if album and album.artist else artist
     album_title = album.display_title if album else ""
     raw_album = album.title.rstrip() if album else ""
-    year = album.release_date_original[:4] if album and album.release_date_original else ""
+    release_date = (
+        album.release_date_original if album and album.release_date_original
+        else ""
+    )
+    year = release_date[:4] if release_date else ""
     label = album.label.name if album and album.label else ""
     genre = album.genre.name if album and album.genre else ""
     upc = album.upc if album else ""
@@ -149,6 +153,7 @@ def _build_context(
         "raw_album": raw_album,
         "albumartist": albumartist,
         "year": year,
+        "date": release_date,
         "label": label,
         "genre": genre,
         "upc": upc,

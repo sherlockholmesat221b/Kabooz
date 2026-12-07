@@ -928,6 +928,68 @@ class QobuzClient:
 
         return result
 
+    # ── Lyrics ─────────────────────────────────────────────────────────────
+
+    def get_track_lyrics_url(
+        self, track_id: str | int, language: Optional[str] = None,
+    ) -> dict:
+        """
+        Resolve a track's lyrics to a pre-signed CDN URL.
+
+        Signed RPC (leaf ``tracklyricsUrl``). Returns the raw JSON
+        envelope; ``lyrics_url`` is a CloudFront URL that expires — fetch
+        it immediately via ``get_track_lyrics``.
+        """
+        if not self.session:
+            raise NoAuthError("get_track_lyrics_url() requires authentication.")
+
+        params: dict[str, str] = {"track_id": str(track_id)}
+        if language:
+            params["language"] = language
+        ts = str(int(time.time()))
+        params["request_sig"] = self._sign_params("tracklyricsUrl", params, ts)
+        params["request_ts"] = ts
+        params["app_id"] = self._credentials.app_id
+        params["user_auth_token"] = self.session.user_auth_token
+
+        response = self._http.get("/track/lyricsUrl", params=params)
+        return self._handle_response(response)
+
+    def get_track_lyrics(
+        self, track_id: str | int, language: Optional[str] = None,
+    ) -> Optional[dict]:
+        """
+        Fetch and parse a track's lyrics. Returns the parsed lyrics
+        document, or None when no lyrics are available.
+
+        Two requests: signed RPC to obtain the URL, bare GET against
+        the CDN URL (which is self-authorising). The second request
+        deliberately does not use self._http — that carries
+        X-App-Id and X-User-Auth-Token, which the pre-signed URL does
+        not need.
+        """
+        try:
+            envelope = self.get_track_lyrics_url(track_id, language)
+        except (NotFoundError, APIError):
+            return None
+
+        url = envelope.get("lyrics_url")
+        if not url:
+            return None
+
+        try:
+            resp = httpx.get(url, timeout=30.0)
+        except httpx.HTTPError:
+            return None
+        if resp.status_code == 404:
+            return None
+        if not resp.is_success:
+            return None
+        try:
+            return resp.json()
+        except ValueError:
+            return None
+
     # ── Pagination — lazy generators ───────────────────────────────────────
 
     def iter_artist_albums(

@@ -224,10 +224,11 @@ def validate_config(cfg: QobuzConfig) -> None:
         "title", "raw_title", "work", "version",
         "artist", "track", "track_all", "disc", "isrc",
         "bit_depth", "sampling_rate", "quality",
-        "album", "raw_album", "albumartist", "year",
+        "album", "raw_album", "albumartist", "year", "date",
         "label", "genre", "upc",
         "playlist", "index",
     }
+
     for tmpl_name, tmpl in {
         "naming.album":       n.album,
         "naming.single":      n.single,
@@ -341,11 +342,9 @@ def load_config(path: Path = _CONFIG_PATH) -> QobuzConfig:
     validate_config(cfg)
     return cfg
 
-
 def save_config(cfg: QobuzConfig, path: Path = _CONFIG_PATH) -> None:
     """Serialise a QobuzConfig to TOML and write it to disk."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Exclude the computed property methods — asdict only captures fields.
     ld = asdict(cfg.local_data)
     data = {
         "credentials": asdict(cfg.credentials),
@@ -356,7 +355,15 @@ def save_config(cfg: QobuzConfig, path: Path = _CONFIG_PATH) -> None:
         "local_data":  ld,
     }
     path.write_bytes(tomli_w.dumps(data).encode())
-
+    # The file holds app_secret. 0600 is the correct default for a
+    # long-lived credential. On Termux chmod can raise EPERM on some
+    # app-private paths, where the parent directory's permissions
+    # already gate access — swallow the error rather than failing login
+    # over a permission bit that would be redundant.
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
 
 def update_config(updates: dict, path: Path = _CONFIG_PATH) -> QobuzConfig:
     """

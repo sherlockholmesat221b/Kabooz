@@ -270,6 +270,8 @@ class DownloadsMixin:
                 artist=artist_name,
                 album=album.title if album else None,
                 duration=track.duration,
+                client=self.client,
+                track_id=track.id,
             )
             lyrics_found = bool(lyrics_result and lyrics_result.found)
 
@@ -328,7 +330,8 @@ class DownloadsMixin:
         if _save_cover and not result.dev_stub:
             if album:
                 self._save_cover_file(
-                    result.path.parent, album,
+                    self._album_root_for(result.path, album),
+                    album,
                     size=t.sidecar_cover_size,
                 )
             else:
@@ -369,6 +372,48 @@ class DownloadsMixin:
             final = result.path.with_name(result.path.name[:-5])
             result.path.rename(final)
             result.path = final
+    @staticmethod
+    def _album_root_for(track_path: Path, album: Optional[Album]) -> Path:
+        """
+        Return the album-root directory for a track that has just been
+        written. For multi-disc albums the track lives at
+        ``<root>/Disc N/<filename>``, so the root is two levels up; for
+        single-disc albums it's one level up.
+
+        Assumes the naming template places the disc segment as the
+        immediate parent folder of the track filename — which is what
+        ``resolve_track_path`` does for the built-in multidisc layout.
+        Templates that nest the disc segment deeper will produce a
+        wrong root here; that's a pre-existing limitation, not a
+        regression introduced by this code.
+        """
+        if album and (album.media_count or 0) > 1:
+            return track_path.parent.parent
+        return track_path.parent
+
+    @staticmethod
+    def _write_album_description(root: Path, album: Album) -> None:
+        """Write normalized album description to <root>/description.txt.
+
+        Skipped when the album has no description, or when the file
+        already exists — re-downloads are idempotent, and a description
+        edited by the user locally should not be overwritten silently.
+        """
+        if not album.description:
+            return
+        from ..download.html_text import normalize_to_plain
+
+        text = normalize_to_plain(album.description)
+        if not text:
+            return
+        desc_path = root / "description.txt"
+        if desc_path.exists():
+            return
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            desc_path.write_text(text, encoding="utf-8")
+        except OSError:
+            pass
 
     def _download_track_v2_bytes(
         self,
@@ -659,6 +704,15 @@ class DownloadsMixin:
                         agg.mb_succeeded += 1
                 if on_track_done:
                     on_track_done(tdr)
+
+            if agg.tracks:
+                try:
+                    root = self._album_root_for(
+                        agg.tracks[0].download.path, album_obj,
+                    )
+                    self._write_album_description(root, album_obj)
+                except Exception:
+                    pass
 
             if download_goodies and album_obj.goodies:
                 album_dir = dest

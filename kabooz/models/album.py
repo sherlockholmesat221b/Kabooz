@@ -118,6 +118,7 @@ class Album:
     version: Optional[str] = None          # e.g. "Deluxe Edition", "Remastered"
     qobuz_id: Optional[int] = None
     subtitle: Optional[str] = None
+    description: Optional[str] = None
     slug: Optional[str] = None
     artist: Optional[AlbumArtist] = None
     artists: list[AlbumArtistWithRoles] = field(default_factory=list)
@@ -171,6 +172,7 @@ class Album:
             version=data.get("version"),
             qobuz_id=data.get("qobuz_id"),
             subtitle=data.get("subtitle"),
+            description=data.get("description"),
             slug=data.get("slug"),
             artist=_parse(AlbumArtist, data.get("artist")),
             artists=_parse_list(AlbumArtistWithRoles, data.get("artists")),

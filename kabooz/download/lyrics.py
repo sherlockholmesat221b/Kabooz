@@ -7,6 +7,7 @@ from typing import Optional
 import urllib.request
 import urllib.parse
 import json
+import httpx
 
 
 # ── Result object ──────────────────────────────────────────────────────────
@@ -28,6 +29,134 @@ class LyricsResult:
     source: str = "lrclib"
     found: bool = False
 
+# ── Qobuz-native provider ──────────────────────────────────────────────────
+
+class QobuzLyricsProvider:
+    """
+    Fetch lyrics from Qobuz's own catalogue via /track/lyricsUrl.
+
+    The endpoint returns a pre-signed URL; a second GET against that URL
+    returns a document with word-synced, line-synced, or plain text
+    under an `original` field. Translations are not fetched — the
+    common case is the album's original language, and multi-language
+    handling would require two round-trips and a merge that
+    complicates the result shape without improving coverage.
+
+    Errors are swallowed and returned as LyricsResult(found=False) so
+    the caller falls through to LRCLIB. A track that has no Qobuz
+    lyrics should still get the LRCLIB treatment.
+    """
+
+    def __init__(self, client, track_id, language: Optional[str] = None) -> None:
+        self.client = client
+        self.track_id = track_id
+        self.language = language
+
+    def fetch(self) -> LyricsResult:
+        from ..dev import dev_log
+
+        try:
+            envelope = self.client.get_track_lyrics_url(
+                self.track_id, language=self.language,
+            )
+        except Exception as exc:
+            dev_log(f"lyrics: qobuz endpoint error — {exc}")
+            return LyricsResult(found=False)
+
+        url = envelope.get("lyrics_url")
+        if not url:
+            dev_log("lyrics: qobuz returned no lyrics_url")
+            return LyricsResult(found=False)
+
+        try:
+            resp = httpx.get(url, timeout=30.0)
+        except httpx.HTTPError as exc:
+            dev_log(f"lyrics: qobuz CDN error — {exc}")
+            return LyricsResult(found=False)
+
+        if resp.status_code == 404:
+            dev_log("lyrics: qobuz — not available for this track")
+            return LyricsResult(found=False)
+        if not resp.is_success:
+            dev_log(f"lyrics: qobuz CDN status {resp.status_code}")
+            return LyricsResult(found=False)
+
+        try:
+            doc = resp.json()
+        except ValueError:
+            dev_log("lyrics: qobuz response is not JSON")
+            return LyricsResult(found=False)
+
+        return self._parse(doc)
+
+    @staticmethod
+    def _parse(doc: dict) -> LyricsResult:
+        from ..dev import dev_log
+
+        original = doc.get("original") or {}
+        if not isinstance(original, dict):
+            return LyricsResult(found=False)
+
+        # Prefer line-synced (widely player-compatible) over plain.
+        # Word-synced is rare and most players ignore per-word timing.
+        for content_type in ("lsync", "plain"):
+            content = original.get(content_type)
+            if not content:
+                continue
+            if content_type == "plain":
+                plain = _format_plain(content)
+                if plain:
+                    dev_log("lyrics: found via qobuz (plain)")
+                    return LyricsResult(
+                        plain=plain, source="qobuz", found=True,
+                    )
+            else:
+                synced = _format_synced_lrc(content)
+                if synced:
+                    dev_log("lyrics: found via qobuz (synced)")
+                    return LyricsResult(
+                        synced=synced, source="qobuz", found=True,
+                    )
+
+        dev_log("lyrics: qobuz response had no usable content")
+        return LyricsResult(found=False)
+
+
+def _format_plain(content) -> Optional[str]:
+    if isinstance(content, str):
+        return content.strip() or None
+    if isinstance(content, list):
+        lines = []
+        for item in content:
+            if isinstance(item, dict):
+                line = item.get("line") or item.get("text")
+                if line:
+                    lines.append(str(line))
+            elif isinstance(item, str):
+                lines.append(item)
+        return "\n".join(lines) if lines else None
+    return None
+
+
+def _format_synced_lrc(content) -> Optional[str]:
+    if not isinstance(content, list):
+        return None
+    out = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        time_ms = item.get("time") or item.get("timestamp")
+        text = item.get("line") or item.get("text")
+        if time_ms is None or text is None:
+            continue
+        try:
+            ms = int(time_ms)
+        except (TypeError, ValueError):
+            continue
+        minutes = ms // 60000
+        seconds = (ms % 60000) / 1000
+        out.append(f"[{minutes:02d}:{seconds:05.2f}] {text}")
+    return "\n".join(out) if out else None
 
 # ── LRCLIB provider ────────────────────────────────────────────────────────
 
@@ -140,15 +269,22 @@ def fetch_lyrics(
     duration: Optional[int] = None,
     fallback_to_plain: bool = True,
     timeout: int = 10,
+    client=None,
+    track_id=None,
 ) -> LyricsResult:
     """
-    Module-level convenience wrapper around LRCLibProvider.
-    Use this when you don't need to configure or reuse the provider.
+    Fetch lyrics for a track.
 
-        result = fetch_lyrics("One More Time", "Daft Punk", "Discovery", 320)
-        if result.found:
-            print(result.synced or result.plain)
+    Tries Qobuz-native first when ``client`` and ``track_id`` are
+    supplied; falls back to LRCLIB otherwise or on a Qobuz miss. Both
+    providers return the same LyricsResult shape, so callers do not
+    branch on which source produced the result.
     """
+    if client is not None and track_id is not None:
+        result = QobuzLyricsProvider(client, track_id).fetch()
+        if result.found:
+            return result
+
     provider = LRCLibProvider(
         timeout=timeout,
         fallback_to_plain=fallback_to_plain,
