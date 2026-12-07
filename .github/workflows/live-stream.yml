@@ -1,0 +1,122 @@
+name: Live stream v2 test
+
+on:
+  schedule:
+    # Weekly, Monday 06:00 UTC. Qobuz CDN behaviour and audio masters
+    # do not change intra-day; weekly is enough to catch drift.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: live-stream-v2
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: Live test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install flac
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flac
+          flac --version
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[cli,stream,dev]"
+
+      # Restore the most recent baseline. The primary key includes the
+      # commit SHA for audit trail (which commit last touched the
+      # baseline appears in the cache UI). The restore-keys prefix
+      # matches any existing baseline, so a new commit inherits the
+      # previous one.
+      #
+      # Caveat: GH Actions caches evict after 7 days of inactivity,
+      # which is exactly the weekly cron interval. If a run is ever
+      # missed, the next run establishes a fresh baseline silently.
+      # That window costs at most one week's worth of drift-detection
+      # signal. Acceptable trade-off — repository artifacts would give
+      # longer retention but need custom restore logic since the GH
+      # actions ecosystem lacks a "latest by name prefix" primitive.
+      - name: Restore PCM baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: .pcm-baseline
+          key: pcm-baseline-${{ github.sha }}
+          restore-keys: |
+            pcm-baseline-
+
+      - name: Read baseline (if present)
+        id: read
+        run: |
+          if [ -f .pcm-baseline/hash ]; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "hash=$(cat .pcm-baseline/hash)" >> "$GITHUB_OUTPUT"
+            echo "Restored baseline: $(cat .pcm-baseline/hash)"
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            echo "hash=" >> "$GITHUB_OUTPUT"
+            echo "No baseline found — this run will establish one."
+          fi
+
+      - name: Run live test
+        env:
+          QOBUZ_APP_ID: ${{ secrets.QOBUZ_APP_ID }}
+          QOBUZ_APP_SECRET: ${{ secrets.QOBUZ_APP_SECRET }}
+          QOBUZ_USER_TOKEN: ${{ secrets.QOBUZ_USER_TOKEN }}
+          QOBUZ_USER_ID: ${{ secrets.QOBUZ_USER_ID }}
+          QOBUZ_TEST_TRACK_ID: ${{ vars.QOBUZ_TEST_TRACK_ID || '424049381' }}
+          QOBUZ_TEST_FORMAT_ID: ${{ vars.QOBUZ_TEST_FORMAT_ID || '27' }}
+          EXPECTED_PCM_HASH: ${{ steps.read.outputs.hash }}
+        run: |
+          pytest -m live tests/test_stream_v2_live.py -v -s \
+            --tb=short 2>&1 | tee live-output.log
+
+      - name: Extract PCM hash
+        if: success()
+        id: extract
+        run: |
+          HASH=$(grep -E '^PCM MD5: [0-9a-f]{32}$' live-output.log \
+                 | head -1 | awk '{print $3}')
+          if [ -z "$HASH" ]; then
+            echo "::error::Could not extract PCM hash from test output"
+            exit 1
+          fi
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+          echo "PCM hash: $HASH"
+
+      - name: Write baseline file
+        if: success() && steps.read.outputs.hit == 'false'
+        run: |
+          mkdir -p .pcm-baseline
+          echo "${{ steps.extract.outputs.hash }}" > .pcm-baseline/hash
+
+      - name: Save baseline
+        if: success() && steps.read.outputs.hit == 'false'
+        uses: actions/cache/save@v4
+        with:
+          path: .pcm-baseline
+          key: pcm-baseline-${{ github.sha }}
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-test-log-${{ github.run_id }}
+          path: live-output.log
+          retention-days: 30

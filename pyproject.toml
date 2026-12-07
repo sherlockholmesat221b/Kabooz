@@ -59,9 +59,10 @@ packages = ["kabooz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-v -m 'not integration'"
+addopts = "-v -m 'not integration and not live'"
 markers = [
     "integration: requires live network or external tools (opt-in via -m integration)",
+    "live: hits real Qobuz endpoints with credentials (opt-in via -m live)",
 ]
 
 [tool.hatch.metadata]
