@@ -58,6 +58,16 @@ class TaggingConfig:
     mp3_txxx_unsynced:    str = "none"
     mp3_sylt:             str = "none"   # only "synced" or "none"
 
+    # Source selection for lyrics. "auto" tries Qobuz first, then
+    # LRCLIB. "qobuz" / "lrclib" pin one provider (no fallback).
+    # "none" disables fetching entirely; overrides fetch_lyrics=True.
+    lyrics_source: str = "auto"
+
+    # Fail the track if lyrics were requested but no source returned
+    # any. For album/playlist downloads the whole run aborts on the
+    # first track that fails, matching "all or nothing" semantics.
+    lyrics_fail_on_none: bool = False
+
     # Write <audio_stem>.lrc alongside each audio file when synced
     # lyrics are available.
     save_lrc_file:   bool = False
@@ -204,6 +214,16 @@ def validate_config(cfg: QobuzConfig) -> None:
             f"Valid: {', '.join(sorted(_SYLT_MODES))} — SYLT is a "
             f"binary synced frame and cannot carry plain text."
         )
+
+    _LYRIC_SOURCES = {"auto", "qobuz", "lrclib", "none"}
+    if t.lyrics_source not in _LYRIC_SOURCES:
+        raise ConfigError(
+            f"tagging.lyrics_source={t.lyrics_source!r} is invalid. "
+            f"Valid: {', '.join(sorted(_LYRIC_SOURCES))}"
+        )
+    if not isinstance(t.lyrics_fail_on_none, bool):
+        raise ConfigError("tagging.lyrics_fail_on_none must be true or false.")
+
     if not isinstance(t.save_lrc_file, bool):
         raise ConfigError("tagging.save_lrc_file must be true or false.")
 
@@ -297,13 +317,15 @@ def load_config(path: Path = _CONFIG_PATH) -> QobuzConfig:
             enabled              = t.get("enabled",              cfg.tagging.enabled),
             embed_cover          = t.get("embed_cover",          cfg.tagging.embed_cover),
             save_cover_file      = t.get("save_cover_file",      cfg.tagging.save_cover_file),
-            fetch_lyrics         = t.get("fetch_lyrics",         cfg.tagging.fetch_lyrics),
             flac_lyrics          = t.get("flac_lyrics",          cfg.tagging.flac_lyrics),
             flac_unsynced_lyrics = t.get("flac_unsynced_lyrics", cfg.tagging.flac_unsynced_lyrics),
             flac_synced_lyrics   = t.get("flac_synced_lyrics",   cfg.tagging.flac_synced_lyrics),
             mp3_uslt             = t.get("mp3_uslt",             cfg.tagging.mp3_uslt),
             mp3_txxx_unsynced    = t.get("mp3_txxx_unsynced",    cfg.tagging.mp3_txxx_unsynced),
             mp3_sylt             = t.get("mp3_sylt",             cfg.tagging.mp3_sylt),
+            fetch_lyrics         = t.get("fetch_lyrics",         cfg.tagging.fetch_lyrics),
+            lyrics_source        = t.get("lyrics_source",        cfg.tagging.lyrics_source),
+            lyrics_fail_on_none  = t.get("lyrics_fail_on_none",  cfg.tagging.lyrics_fail_on_none),
             save_lrc_file        = t.get("save_lrc_file",        cfg.tagging.save_lrc_file),
             embed_cover_size     = t.get("embed_cover_size",     cfg.tagging.embed_cover_size),
             sidecar_cover_size   = t.get("sidecar_cover_size",   cfg.tagging.sidecar_cover_size),

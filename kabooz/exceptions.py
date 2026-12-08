@@ -123,3 +123,14 @@ class StreamV2Error(APIError):
     which pipeline ran. Never raised by the legacy Downloader path.
     """
     pass
+
+class LyricsNotFoundError(APIError):
+    """
+    Lyrics were requested with fail-on-none enabled, but no source
+    returned a result.
+
+    The .part file is left on disk (tagging raised before _finalise),
+    so re-running after fixing the cause retries tagging without
+    re-downloading.
+    """
+    pass

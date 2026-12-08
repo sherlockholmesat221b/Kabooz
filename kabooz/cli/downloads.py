@@ -28,6 +28,7 @@ from .helpers import (
 from ..exceptions import (
     APIError, NotFoundError, NotStreamableError, PoolModeError,
     TokenExpiredError, InvalidCredentialsError, NoAuthError,
+    LyricsNotFoundError,
 )
 
 
@@ -37,6 +38,12 @@ def track(
     output:     Optional[Path] = typer.Option(None,  "-o"),
     quality:    Optional[str]  = typer.Option(None,  "-q"),
     lyrics:     Optional[bool] = typer.Option(None,  "--lyrics/--no-lyrics"),
+    lyrics_source: Optional[str] = typer.Option(
+        None, "--lyrics-source",
+        help="auto | qobuz | lrclib | none (overrides config for this run)"),
+    lyrics_fail: bool = typer.Option(
+        False, "--lyrics-fail-on-none",
+        help="Abort the track if lyrics were requested but none were found"),
     cover:      Optional[bool] = typer.Option(None,  "--cover/--no-cover"),
     save_cover: Optional[bool] = typer.Option(None,  "--save-cover/--no-save-cover"),
     stream_v2: bool = typer.Option(False, "--stream-v2",
@@ -58,6 +65,10 @@ def track(
     q    = _quality(quality)
     sess = _session(cfg)
     sess.config.download.use_stream_v2 = stream_v2
+    if lyrics_source:
+        sess.config.tagging.lyrics_source = lyrics_source
+    if lyrics_fail:
+        sess.config.tagging.lyrics_fail_on_none = True
 
     with _make_progress() as prog:
         task = prog.add_task("[dim]Downloading…[/dim]", total=None)
@@ -83,6 +94,9 @@ def track(
             _handle_auth_error(exc)
         except NotStreamableError as exc:
             err_console.print(f"[red]Not streamable:[/red] {exc}")
+            raise typer.Exit(code=1)
+        except LyricsNotFoundError as exc:
+            err_console.print(f"[red]Lyrics not found:[/red] {exc}")
             raise typer.Exit(code=1)
         except APIError as exc:
             err_console.print(f"[red]API error:[/red] {exc}")

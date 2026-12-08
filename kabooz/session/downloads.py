@@ -29,6 +29,7 @@ from ..download.segments import fetch_decrypt_assemble
 from ..exceptions import (
     APIError, NotFoundError, NotStreamableError, PoolModeError,
     TokenExpiredError, InvalidCredentialsError, NoAuthError, StreamV2Error,
+    LyricsNotFoundError,
 )
 from ..models.album import Album
 from ..models.track import Track
@@ -245,6 +246,12 @@ class DownloadsMixin:
         _fetch_lyrics = fetch_lyrics_flag if fetch_lyrics_flag is not None else t.fetch_lyrics
         _save_cover   = save_cover_file   if save_cover_file   is not None else t.save_cover_file
 
+        # lyrics_source="none" is an explicit opt-out: skip fetch and
+        # skip the fail-on-none check (contradictory config resolves
+        # to "no lyrics, no error").
+        if t.lyrics_source == "none":
+            _fetch_lyrics = False
+
         # ── Skip guard ────────────────────────────────────────────────────
         # The final file already existed before this run — the .part
         # convention guarantees both download and tagging completed on a
@@ -272,8 +279,15 @@ class DownloadsMixin:
                 duration=track.duration,
                 client=self.client,
                 track_id=track.id,
+                source=t.lyrics_source,
             )
             lyrics_found = bool(lyrics_result and lyrics_result.found)
+            if not lyrics_found and t.lyrics_fail_on_none:
+                raise LyricsNotFoundError(
+                    f"Lyrics requested but not found for track {track.id} "
+                    f"(source={t.lyrics_source!r}). The .part file remains "
+                    f"on disk; fix the cause and re-run to retry tagging."
+                )
 
         if not result.dev_stub:
             Tagger().tag(

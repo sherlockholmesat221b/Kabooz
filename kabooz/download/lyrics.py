@@ -95,68 +95,83 @@ class QobuzLyricsProvider:
 
         original = doc.get("original") or {}
         if not isinstance(original, dict):
+            dev_log("lyrics: qobuz response missing 'original'")
             return LyricsResult(found=False)
 
-        # Prefer line-synced (widely player-compatible) over plain.
-        # Word-synced is rare and most players ignore per-word timing.
-        for content_type in ("lsync", "plain"):
-            content = original.get(content_type)
-            if not content:
-                continue
-            if content_type == "plain":
-                plain = _format_plain(content)
-                if plain:
-                    dev_log("lyrics: found via qobuz (plain)")
-                    return LyricsResult(
-                        plain=plain, source="qobuz", found=True,
-                    )
-            else:
-                synced = _format_synced_lrc(content)
-                if synced:
-                    dev_log("lyrics: found via qobuz (synced)")
-                    return LyricsResult(
-                        synced=synced, source="qobuz", found=True,
-                    )
+        content_type = original.get("type") or ""
+        lines = original.get("lines") or []
+        if not lines:
+            dev_log(f"lyrics: qobuz response has no lines (type={content_type!r})")
+            return LyricsResult(found=False)
 
-        dev_log("lyrics: qobuz response had no usable content")
+        if content_type in ("lsync", "wsync"):
+            synced = _format_synced_lrc(lines)
+            if synced:
+                dev_log(
+                    f"lyrics: found via qobuz ({content_type}, "
+                    f"{len(lines)} lines)"
+                )
+                return LyricsResult(synced=synced, source="qobuz", found=True)
+
+        if content_type == "plain":
+            plain = _format_plain(lines)
+            if plain:
+                dev_log(
+                    f"lyrics: found via qobuz (plain, "
+                    f"{len(lines)} lines)"
+                )
+                return LyricsResult(plain=plain, source="qobuz", found=True)
+
+        dev_log(f"lyrics: qobuz response unusable (type={content_type!r})")
         return LyricsResult(found=False)
 
 
-def _format_plain(content) -> Optional[str]:
-    if isinstance(content, str):
-        return content.strip() or None
-    if isinstance(content, list):
-        lines = []
-        for item in content:
-            if isinstance(item, dict):
-                line = item.get("line") or item.get("text")
-                if line:
-                    lines.append(str(line))
-            elif isinstance(item, str):
-                lines.append(item)
-        return "\n".join(lines) if lines else None
-    return None
+def _format_synced_lrc(lines: list) -> Optional[str]:
+    """
+    Convert line-synced or word-synced lines to standard LRC.
 
-
-def _format_synced_lrc(content) -> Optional[str]:
-    if not isinstance(content, list):
-        return None
+    Both 'lsync' and 'wsync' carry line-level start in milliseconds.
+    Word-synced responses additionally carry per-word timing inside
+    each line, but LRC has no native word-timing syntax, so line-level
+    is what we write for both.
+    """
     out = []
-    for item in content:
+    for item in lines:
         if not isinstance(item, dict):
             continue
-        time_ms = item.get("time") or item.get("timestamp")
-        text = item.get("line") or item.get("text")
-        if time_ms is None or text is None:
+        text = item.get("line")
+        start_ms = item.get("start")
+        if not text or start_ms is None:
             continue
         try:
-            ms = int(time_ms)
+            ms = int(start_ms)
         except (TypeError, ValueError):
             continue
         minutes = ms // 60000
         seconds = (ms % 60000) / 1000
         out.append(f"[{minutes:02d}:{seconds:05.2f}] {text}")
     return "\n".join(out) if out else None
+
+
+def _format_plain(lines) -> Optional[str]:
+    """
+    Extract plain text from a lines array. Handles both observed shapes:
+    string entries and {'line': '...'} dict entries.
+    """
+    if isinstance(lines, str):
+        return lines.strip() or None
+    if not isinstance(lines, list):
+        return None
+    out = []
+    for item in lines:
+        if isinstance(item, dict):
+            text = item.get("line")
+            if text:
+                out.append(str(text))
+        elif isinstance(item, str):
+            out.append(item)
+    return "\n".join(out) if out else None
+
 
 # ── LRCLIB provider ────────────────────────────────────────────────────────
 
@@ -271,22 +286,30 @@ def fetch_lyrics(
     timeout: int = 10,
     client=None,
     track_id=None,
+    source: str = "auto",
 ) -> LyricsResult:
     """
     Fetch lyrics for a track.
 
-    Tries Qobuz-native first when ``client`` and ``track_id`` are
-    supplied; falls back to LRCLIB otherwise or on a Qobuz miss. Both
-    providers return the same LyricsResult shape, so callers do not
-    branch on which source produced the result.
+    source selects providers:
+        "auto"   — Qobuz first, LRCLIB on miss (default)
+        "qobuz"  — Qobuz only; miss returns found=False, no fallback
+        "lrclib" — LRCLIB only
+        "none"   — no fetch, returns found=False
     """
-    if client is not None and track_id is not None:
+    if source == "none":
+        return LyricsResult(found=False)
+
+    if source in ("auto", "qobuz") and client is not None and track_id is not None:
         result = QobuzLyricsProvider(client, track_id).fetch()
-        if result.found:
+        if result.found or source == "qobuz":
             return result
 
-    provider = LRCLibProvider(
-        timeout=timeout,
-        fallback_to_plain=fallback_to_plain,
-    )
-    return provider.fetch(title, artist, album, duration)
+    if source in ("auto", "lrclib"):
+        provider = LRCLibProvider(
+            timeout=timeout,
+            fallback_to_plain=fallback_to_plain,
+        )
+        return provider.fetch(title, artist, album, duration)
+
+    return LyricsResult(found=False)
