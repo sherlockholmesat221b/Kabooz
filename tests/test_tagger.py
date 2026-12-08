@@ -216,8 +216,7 @@ def test_flac_album_tags(tmp_path):
     assert audio["ALBUMARTIST"] == ["Daft Punk"]
     assert audio["ORGANIZATION"] == ["Virgin"]
     assert audio["GENRE"] == ["Electronic"]
-    assert audio["DATE"] == ["2001"]
-
+    assert audio["DATE"] == ["2001-03-07"]
 
 def test_flac_plain_lyrics(tmp_path):
     path = tmp_path / "track.flac"
@@ -315,7 +314,7 @@ def test_mp3_album_tags(tmp_path):
     assert str(tags["TPE2"]) == "Daft Punk"
     assert str(tags["TPUB"]) == "Virgin"
     assert str(tags["TCON"]) == "Electronic"
-    assert str(tags["TDRC"]) == "2001"
+    assert str(tags["TDRC"]) == "2001-03-07"
 
 
 def test_mp3_cover_art(tmp_path):

@@ -316,7 +316,7 @@ class Tagger:
             _ta.release_date_original    if _ta    else None
         )
         if release_date:
-            audio["DATE"] = release_date[:4]
+            audio["DATE"] = release_date
 
         upc = (_album.upc if _album else _ta.upc if _ta else None)
         if upc:
@@ -515,7 +515,7 @@ class Tagger:
             _ta.release_date_original    if _ta    else None
         )
         if release_date:
-            audio["TDRC"] = TDRC(encoding=3, text=release_date[:4])
+            audio["TDRC"] = TDRC(encoding=3, text=release_date)
 
         # ── ReplayGain (TXXX frames — standard convention for ID3) ─────────
         if track.audio_info:
