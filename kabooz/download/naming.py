@@ -66,15 +66,21 @@ def quality_tag(
     bit_depth: Optional[int] = None,
     sampling_rate: Optional[float] = None,
     format_name: Optional[str] = None,
-    bitrate_kbps: Optional[int] = None
+    bitrate_kbps: Optional[int] = None,
 ) -> str:
-    """Build a human-readable quality string."""
+    """
+    Build a human-readable quality string.
+
+    Note: Qobuz APIs return sampling_rate in inconsistent units.
+    /album/get uses kHz (96, 44.1); /track/getFileUrl uses Hz
+    (96000, 44100). Normalize anything above 1000 down to kHz —
+    no real audio format has a value between 1000 and 44100 that
+    isn't actually Hz.
+    """
     if not format_name:
         if bitrate_kbps:
             format_name = "MP3"
         else:
-            # Default to FLAC — even with no depth/rate info, bare FLAC is
-            # the correct label for a lossless file of unknown spec.
             format_name = "FLAC"
 
     parts = [format_name.upper()]
@@ -83,9 +89,10 @@ def quality_tag(
         if bit_depth:
             parts.append(f"{bit_depth}bit")
         if sampling_rate:
-            rate = int(sampling_rate) if sampling_rate == int(sampling_rate) else sampling_rate
+            rate = sampling_rate / 1000 if sampling_rate > 1000 else sampling_rate
+            rate = int(rate) if rate == int(rate) else rate
             parts.append(f"{rate}kHz")
-    else:  # MP3 / lossy
+    else:
         if bitrate_kbps:
             parts.append(f"{bitrate_kbps}kbps")
 
