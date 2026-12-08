@@ -144,3 +144,80 @@ def test_stream_v2_full_track_pcm(live_session: QobuzSession, tmp_path: Path):
         f"or a regression in this commit. Investigate before updating "
         f"the baseline."
     )
+
+def test_lyrics_qobuz_hit_live(live_session: QobuzSession):
+    """
+    End-to-end via fetch_lyrics(source='qobuz').
+
+    Track 7395 (Michael Jackson — Wanna Be Startin' Somethin') has
+    lyrics in Qobuz's catalogue as type=lsync. Verified live at
+    2026-12-07. The first line is at 24.75s.
+
+    Failing here means either (a) upstream shape change broke the
+    parser, or (b) track 7395 stopped having lyrics. Both are worth
+    investigating; neither is a silent regression.
+    """
+    from kabooz.download.lyrics import fetch_lyrics
+
+    result = fetch_lyrics(
+        title="Wanna Be Startin' Somethin'",
+        artist="Michael Jackson",
+        client=live_session.client,
+        track_id="7395",
+        source="qobuz",
+    )
+    assert result.found, "fetch_lyrics(source='qobuz') returned no result"
+    assert result.source == "qobuz"
+    assert result.synced is not None, "expected line-synced lyrics"
+    lines = result.synced.splitlines()
+    assert len(lines) >= 10, f"expected >=10 lines, got {len(lines)}"
+    assert lines[0].startswith("[00:24.75]"), (
+        f"first line timestamp drifted: {lines[0][:40]!r}"
+    )
+
+
+def test_lyrics_qobuz_miss_live(live_session: QobuzSession):
+    """
+    End-to-end on a track with no Qobuz lyrics.
+
+    Track 424049381 (Mendelssohn — A Midsummer Night's Dream overture,
+    instrumental) returns 404 from /track/lyricsUrl. With source='qobuz'
+    there is no LRCLIB fallback, so fetch_lyrics must return not-found.
+    """
+    from kabooz.download.lyrics import fetch_lyrics
+
+    result = fetch_lyrics(
+        title="Overture",
+        artist="Mendelssohn",
+        client=live_session.client,
+        track_id="424049381",
+        source="qobuz",
+    )
+    assert not result.found
+    assert result.synced is None
+    assert result.plain is None
+
+
+def test_lyrics_raw_document_shape_live(live_session: QobuzSession):
+    """
+    Shape check on the raw /track/lyricsUrl response.
+
+    Pinned separately from the parser so an upstream schema change
+    (e.g. renaming 'original' to 'content', or 'lines' to 'segments')
+    fails at the wire level with a clear message, not as a vague
+    parser miss.
+    """
+    doc = live_session.client.get_track_lyrics("7395")
+    assert doc is not None
+    assert "original" in doc, f"missing 'original' key: {sorted(doc)}"
+    original = doc["original"]
+    assert original.get("type") in ("lsync", "wsync", "plain"), (
+        f"unexpected type: {original.get('type')!r}"
+    )
+    lines = original.get("lines") or []
+    assert len(lines) >= 10
+    first = lines[0]
+    assert isinstance(first, dict)
+    assert "line" in first and "start" in first, (
+        f"line shape changed: {sorted(first)}"
+    )
