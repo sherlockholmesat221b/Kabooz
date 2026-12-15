@@ -76,21 +76,29 @@ class AlbumDownloadResult:
 
 # ── Downloader ─────────────────────────────────────────────────────────────
 
-def _plan_chunks(total: int, n: int) -> list[tuple[int, int]]:
-    """Split [0, total-1] into n contiguous (start, end) byte ranges."""
-    if n < 1:
-        n = 1
+def _plan_chunks(total: int, chunk_size_bytes: int) -> list[tuple[int, int]]:
+    """
+    Split [0, total-1] into contiguous (start, end) byte ranges of at
+    most chunk_size_bytes each. The last chunk may be smaller.
+
+    Layout is a pure function of chunk_size_bytes — it does NOT depend
+    on the number of concurrent workers. Changing -x between runs
+    (same chunk_size_mb) leaves the layout unchanged, so previously
+    downloaded chunks remain valid. Changing chunk_size_mb does change
+    the layout; that is detected via the .part.meta file and the stale
+    chunks are cleared.
+    """
+    if chunk_size_bytes < 1:
+        chunk_size_bytes = 1
     if total <= 0:
         return [(0, 0)]
-    n = min(n, total)
-    base = total // n
-    ranges = []
-    for i in range(n):
-        start = i * base
-        end = total - 1 if i == n - 1 else start + base - 1
+    ranges: list[tuple[int, int]] = []
+    start = 0
+    while start < total:
+        end = min(start + chunk_size_bytes, total) - 1
         ranges.append((start, end))
+        start = end + 1
     return ranges
-
 
 def _assemble_chunks(chunk_paths: list[Path], dest: Path) -> None:
     """Concatenate chunk files into dest, then remove them."""
@@ -558,6 +566,8 @@ class Downloader:
         on_progress: Optional[Callable[[int, int], None]], n_conn: int,
     ) -> DownloadResult:
         from ..dev import dev_log
+        import json
+
         part_path = Path(str(path) + ".part")
         if path.exists():
             size = path.stat().st_size
@@ -570,7 +580,47 @@ class Downloader:
             return self._download_to_path(url, path, on_progress)
         if part_path.exists() and part_path.stat().st_size == total:
             return DownloadResult(path=part_path, bytes_written=0, total_bytes=total)
-        ranges = _plan_chunks(total, n_conn)
+
+        # Chunk layout is derived from chunk_size_mb — NOT from n_conn.
+        # Changing -x between runs leaves the layout unchanged, so
+        # previously-downloaded chunks remain valid. Changing
+        # chunk_size_mb changes the layout, which would corrupt a
+        # resume — the .meta file detects this and clears the stale
+        # chunk files.
+        chunk_size_bytes = self._chunk_size_mb * 1024 * 1024
+        meta_path = Path(str(part_path) + ".meta")
+        meta = {"chunk_size_bytes": chunk_size_bytes, "total": total}
+
+        def _clear_stale_chunks() -> None:
+            for old in part_path.parent.glob(part_path.name + ".*"):
+                suffix = old.name[len(part_path.name) + 1:]
+                if suffix.isdigit():
+                    old.unlink(missing_ok=True)
+
+        if meta_path.exists():
+            try:
+                prev = json.loads(meta_path.read_text())
+            except Exception:
+                prev = None
+            if prev != meta:
+                dev_log(
+                    f"[yellow]chunked: layout changed "
+                    f"({prev} -> {meta}); clearing stale chunks[/yellow]"
+                )
+                _clear_stale_chunks()
+        else:
+            # No meta — first run (no chunks to worry about) OR migration
+            # from pre-meta code that wrote chunks with an unknown
+            # layout. If chunks exist, we can't trust their layout;
+            # clear them and start fresh.
+            if any(True for _ in part_path.parent.glob(part_path.name + ".*")
+                   if (_.name[len(part_path.name) + 1:].isdigit())):
+                dev_log("[yellow]chunked: pre-meta chunks found; clearing[/yellow]")
+                _clear_stale_chunks()
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(meta))
+
+        ranges = _plan_chunks(total, chunk_size_bytes)
         n = len(ranges)
         chunk_paths = [Path(f"{part_path}.{i}") for i in range(n)]
         done: set[int] = set()
@@ -587,13 +637,20 @@ class Downloader:
             start, end = ranges[i]
             chunk_bytes[i] = end - start + 1
         progress_lock = threading.Lock()
+        shutdown = threading.Event()
 
         def _download_one(idx: int) -> None:
             start, end = ranges[idx]
             cp = chunk_paths[idx]
             expected = end - start + 1
             existing = cp.stat().st_size if cp.exists() else 0
-            if existing >= expected:
+            if existing > expected:
+                # Chunk file is larger than this chunk should be. Can
+                # only happen if a different layout produced it without
+                # triggering the meta check. Delete and start over.
+                cp.unlink(missing_ok=True)
+                existing = 0
+            if existing == expected:
                 return
             req_start = start + existing
             headers = {"Range": f"bytes={req_start}-{end}"}
@@ -603,6 +660,8 @@ class Downloader:
                 with self._http.stream("GET", url, headers=headers) as response:
                     response.raise_for_status()
                     for chunk in response.iter_bytes(chunk_size=self._chunk_size):
+                        if shutdown.is_set():
+                            return
                         f.write(chunk)
                         if self._rate_limiter is not None:
                             self._rate_limiter.consume(len(chunk))
@@ -614,7 +673,8 @@ class Downloader:
         last_exc: Optional[Exception] = None
         for attempt in range(self._max_retries + 1):
             failed: list[int] = []
-            with ThreadPoolExecutor(max_workers=min(n, n_conn)) as pool:
+            pool = ThreadPoolExecutor(max_workers=min(n, n_conn))
+            try:
                 futures = {pool.submit(_download_one, i): i for i in range(n) if i not in done}
                 for fut in as_completed(futures):
                     idx = futures[fut]
@@ -626,6 +686,21 @@ class Downloader:
                     except Exception as exc:
                         last_exc = exc
                         failed.append(idx)
+            except BaseException:
+                # KeyboardInterrupt (or any other BaseException) while
+                # waiting on workers. Signal workers to stop after their
+                # current chunk read, cancel queued work, and let the
+                # exception propagate. Without this, the
+                # ThreadPoolExecutor context manager blocks in
+                # shutdown(wait=True) until every in-flight HTTP read
+                # finishes — up to read_timeout seconds per worker, and
+                # one extra Ctrl+C per worker that didn't get here
+                # quickly.
+                shutdown.set()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+            else:
+                pool.shutdown(wait=True)
             if not failed:
                 break
             if attempt < self._max_retries:
@@ -633,6 +708,7 @@ class Downloader:
             else:
                 raise last_exc or httpx.TransportError("chunked download failed")
         _assemble_chunks(chunk_paths, part_path)
+        meta_path.unlink(missing_ok=True)
         return DownloadResult(
             path=part_path, bytes_written=total - bytes_at_start,
             total_bytes=total, resumed=bool(done),

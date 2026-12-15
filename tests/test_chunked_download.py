@@ -8,11 +8,9 @@ def make_track():
     from kabooz.models.track import Track
     return Track.from_dict({"id": 1, "title": "T", "duration": 100,
                             "track_number": 1, "media_number": 1})
-
-
 def test_plan_chunks_even():
-    r = _plan_chunks(1000, 4)
-    assert len(r) == 4 and r[0] == (0, 249) and r[3] == (750, 999)
+    r = _plan_chunks(1000, 250)
+    assert r == [(0, 249), (250, 499), (500, 749), (750, 999)]
 
 def test_plan_chunks_uneven():
     r = _plan_chunks(1001, 4)
@@ -20,14 +18,27 @@ def test_plan_chunks_uneven():
     for i in range(len(r) - 1):
         assert r[i][1] + 1 == r[i + 1][0]
 
-def test_plan_chunks_cap():
-    assert len(_plan_chunks(3, 10)) == 3
+def test_plan_chunks_last_truncated():
+    r = _plan_chunks(1000, 300)
+    assert r == [(0, 299), (300, 599), (600, 899), (900, 999)]
 
-def test_plan_chunks_single():
-    assert _plan_chunks(500, 1) == [(0, 499)]
 
-def test_plan_chunks_zero():
-    assert _plan_chunks(0, 4) == [(0, 0)]
+def test_plan_chunks_size_larger_than_total():
+    r = _plan_chunks(3, 10)
+    assert r == [(0, 2)]
+
+
+def test_plan_chunks_exact_fit():
+    r = _plan_chunks(500, 500)
+    assert r == [(0, 499)]
+
+def test_plan_chunks_min_size():
+    # 1-byte chunks means one chunk per byte. Rare but valid.
+    r = _plan_chunks(5, 1)
+    assert r == [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]
+
+def test_plan_chunks_zero_total():
+    assert _plan_chunks(0, 10) == [(0, 0)]
 
 def test_assemble(tmp_path):
     c1 = tmp_path / "c.0"; c1.write_bytes(b"AAA")
