@@ -157,6 +157,31 @@ class Article:
 
 
 @dataclass
+class Award:
+    """A critical or editorial award attributed to an album."""
+    name: str = ""
+    slug: str = ""
+    award_slug: str = ""
+    awarded_at: Optional[int] = None
+    award_id: Optional[str] = None
+    publication_id: Optional[str] = None
+    publication_name: Optional[str] = None
+    publication_slug: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Award":
+        return cls(
+            name=data.get("name", ""),
+            slug=data.get("slug", ""),
+            award_slug=data.get("award_slug", ""),
+            awarded_at=data.get("awarded_at"),
+            award_id=data.get("award_id"),
+            publication_id=data.get("publication_id"),
+            publication_name=data.get("publication_name"),
+            publication_slug=data.get("publication_slug"),
+        )
+
+@dataclass
 class AudioInfo:
     replaygain_track_gain: float = 0.0
     replaygain_track_peak: float = 0.0

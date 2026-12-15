@@ -7,7 +7,7 @@ from typing import Any, Optional
 from .common import (
     _parse, _parse_list,
     AlbumArtist, AlbumArtistWithRoles, Composer,
-    Label, Genre, Image, Article,
+    Label, Genre, Image, Article, Award,
 )
 
 
@@ -118,8 +118,11 @@ class Album:
     version: Optional[str] = None          # e.g. "Deluxe Edition", "Remastered"
     qobuz_id: Optional[int] = None
     subtitle: Optional[str] = None
+    catchline: str = ""
     description: Optional[str] = None
+    description_language: Optional[str] = None
     slug: Optional[str] = None
+    url: Optional[str] = None
     artist: Optional[AlbumArtist] = None
     artists: list[AlbumArtistWithRoles] = field(default_factory=list)
     composer: Optional[Composer] = None
@@ -127,6 +130,7 @@ class Album:
     genre: Optional[Genre] = None
     genres_list: list[str] = field(default_factory=list)
     store_related: Optional[dict[str, Any]] = None
+    area: Optional[dict[str, Any]] = None
     image: Optional[Image] = None
     upc: Optional[str] = None
     copyright: Optional[str] = None
@@ -139,6 +143,7 @@ class Album:
     release_date_download: Optional[str] = None
     release_date_stream: Optional[str] = None
     duration: int = 0
+    popularity: int = 0
     tracks_count: int = 0
     media_count: int = 0
     maximum_bit_depth: Optional[int] = None
@@ -147,13 +152,19 @@ class Album:
     maximum_technical_specifications: Optional[str] = None
     article_ids: Optional[dict[str, Any]] = None
     articles: list[Article] = field(default_factory=list)
+    awards: list[Award] = field(default_factory=list)
     goodies: list[Goodie] = field(default_factory=list)
     purchasable: bool = False
+    purchasable_at: Optional[int] = None
     streamable: bool = False
+    streamable_at: Optional[int] = None
     previewable: bool = False
+    sampleable: bool = False
     downloadable: bool = False
+    displayable: bool = False
     hires: bool = False
     hires_streamable: bool = False
+    ai_generated: bool = False
     tracks: Optional[TracksPage] = None
 
     @property
@@ -208,5 +219,16 @@ class Album:
             downloadable=data.get("downloadable", False),
             hires=data.get("hires", False),
             hires_streamable=data.get("hires_streamable", False),
+            catchline=data.get("catchline", ""),
+            url=data.get("url"),
+            area=data.get("area"),
+            popularity=data.get("popularity", 0),
+            awards=_parse_list(Award, data.get("awards")),
+            purchasable_at=data.get("purchasable_at"),
+            streamable_at=data.get("streamable_at"),
+            sampleable=data.get("sampleable", False),
+            displayable=data.get("displayable", False),
+            ai_generated=data.get("ai_generated", False),
+            description_language=data.get("description_language"),
             tracks=_parse(TracksPage, data.get("tracks")),
         )
