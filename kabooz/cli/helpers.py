@@ -166,6 +166,51 @@ def _credits_callback(value: bool) -> None:
 def _cfg() -> QobuzConfig:
     return load_config()
 
+def _check_lyrics_config(tagging, lyrics_flag: Optional[bool]) -> None:
+    """
+    Fail-fast on contradictory lyrics configuration.
+
+    GNU policy: reject the invocation rather than let a flag silently
+    do nothing because of an unrelated config default. All errors
+    describe what to fix.
+    """
+    from ..exceptions import ConfigError
+
+    source = tagging.lyrics_source
+    fail = tagging.lyrics_fail_on_none
+
+    if source == "none":
+        if fail:
+            raise ConfigError(
+                "tagging.lyrics_source='none' contradicts "
+                "tagging.lyrics_fail_on_none=true: one disables fetching, "
+                "the other requires fetching to fail when no lyrics are found."
+            )
+        if lyrics_flag is True:
+            raise ConfigError(
+                "--lyrics contradicts tagging.lyrics_source='none': "
+                "one requests fetching, the other disables it."
+            )
+        return
+
+    effective_fetch = (
+        lyrics_flag if lyrics_flag is not None else tagging.fetch_lyrics
+    )
+
+    if not effective_fetch:
+        if source != "auto":
+            raise ConfigError(
+                f"tagging.lyrics_source={source!r} has no effect when "
+                f"lyrics fetching is disabled. Pass --lyrics, or set "
+                f"tagging.fetch_lyrics=true in config."
+            )
+        if fail:
+            raise ConfigError(
+                "tagging.lyrics_fail_on_none=true has no effect when "
+                "lyrics fetching is disabled. Pass --lyrics, or set "
+                "tagging.fetch_lyrics=true in config."
+            )
+
 def _warn_cb(suppress: bool):
     """Return a callback for session on_warning events, or None."""
     if suppress:

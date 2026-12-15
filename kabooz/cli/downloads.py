@@ -23,12 +23,13 @@ from .helpers import (
     _quality, _cover_size, _resolve_id, _cfg,
     _make_progress, _on_track_start, _on_track_done,
     _on_album_start, _print_failed, _handle_auth_error,
+    _check_lyrics_config,
 )
 
 from ..exceptions import (
     APIError, NotFoundError, NotStreamableError, PoolModeError,
     TokenExpiredError, InvalidCredentialsError, NoAuthError,
-    LyricsNotFoundError,
+    LyricsNotFoundError, ConfigError,
 )
 
 
@@ -77,6 +78,7 @@ def track(
             prog.update(task, completed=written, total=total or None)
 
         try:
+            _check_lyrics_config(sess.config.tagging, lyrics)
             result = sess.download_track(
                 url_or_id,
                 quality=q,
@@ -90,6 +92,9 @@ def track(
                 cover_size=_cover_size(cover_size),
                 sidecar_size=_cover_size(save_cover_size),
             )
+        except ConfigError as exc:
+            err_console.print(f"[red]Config error:[/red] {exc}")
+            raise typer.Exit(code=1)
         except (TokenExpiredError, InvalidCredentialsError, NoAuthError) as exc:
             _handle_auth_error(exc)
         except NotStreamableError as exc:
@@ -117,6 +122,12 @@ def album(
     output:     Optional[Path] = typer.Option(None,  "-o"),
     quality:    Optional[str]  = typer.Option(None,  "-q"),
     lyrics:     Optional[bool] = typer.Option(None,  "--lyrics/--no-lyrics"),
+    lyrics_source: Optional[str] = typer.Option(
+        None, "--lyrics-source",
+        help="auto | qobuz | lrclib | none (overrides config for this run)"),
+    lyrics_fail: bool = typer.Option(
+        False, "--lyrics-fail-on-none",
+        help="Abort the album if lyrics were requested but none were found"),
     cover:      Optional[bool] = typer.Option(None,  "--cover/--no-cover"),
     save_cover: Optional[bool] = typer.Option(None,  "--save-cover/--no-save-cover"),
     goodies:    Optional[bool] = typer.Option(None,  "--goodies/--no-goodies"),
@@ -147,6 +158,10 @@ def album(
     q    = _quality(quality)
     sess = _session(cfg)
     sess.config.download.use_stream_v2 = stream_v2
+    if lyrics_source:
+        sess.config.tagging.lyrics_source = lyrics_source
+    if lyrics_fail:
+        sess.config.tagging.lyrics_fail_on_none = True
 
     # current_task holds the Rich task ID for the active track's progress bar.
     # We use a list as a mutable container so the closures below can mutate it.
@@ -175,6 +190,7 @@ def album(
             prog.console.print(f"    [red]✗ {reason}[/red]")
 
         try:
+            _check_lyrics_config(sess.config.tagging, lyrics)
             result = sess.download_album(
                 url_or_id,
                 quality=q,
@@ -194,6 +210,13 @@ def album(
                 cover_size=_cover_size(cover_size),
                 sidecar_size=_cover_size(save_cover_size),
             )
+
+        except ConfigError as exc:
+            err_console.print(f"[red]Config error:[/red] {exc}")
+            raise typer.Exit(code=1)
+        except LyricsNotFoundError as exc:
+            err_console.print(f"[red]Lyrics not found:[/red] {exc}")
+            raise typer.Exit(code=1)
         except (TokenExpiredError, InvalidCredentialsError, NoAuthError) as exc:
             _handle_auth_error(exc)
         except ValueError as exc:
@@ -303,6 +326,12 @@ def playlist(
     output:     Optional[Path] = typer.Option(None, "-o"),
     quality:    Optional[str]  = typer.Option(None, "-q"),
     lyrics:     Optional[bool] = typer.Option(None, "--lyrics/--no-lyrics"),
+    lyrics_source: Optional[str] = typer.Option(
+        None, "--lyrics-source",
+        help="auto | qobuz | lrclib | none (overrides config for this run)"),
+    lyrics_fail: bool = typer.Option(
+        False, "--lyrics-fail-on-none",
+        help="Abort the playlist if lyrics were requested but none were found"),
     cover:      Optional[bool] = typer.Option(None, "--cover/--no-cover"),
     save_cover: Optional[bool] = typer.Option(None, "--save-cover/--no-save-cover"),
     connections: Optional[int] = typer.Option(None, "-x", "--connections",
@@ -326,7 +355,12 @@ def playlist(
     cfg  = _cfg()
     q    = _quality(quality)
     sess = _session(cfg)
+    if lyrics_source:
+        sess.config.tagging.lyrics_source = lyrics_source
+    if lyrics_fail:
+        sess.config.tagging.lyrics_fail_on_none = True
     try:
+        _check_lyrics_config(sess.config.tagging, lyrics)
         result = sess.download_playlist(
             url_or_id,
             quality=q,
@@ -344,6 +378,12 @@ def playlist(
             sidecar_size=_cover_size(save_cover_size),
             write_m3u=m3u,
         )
+    except ConfigError as exc:
+        err_console.print(f"[red]Config error:[/red] {exc}")
+        raise typer.Exit(code=1)
+    except LyricsNotFoundError as exc:
+        err_console.print(f"[red]Lyrics not found:[/red] {exc}")
+        raise typer.Exit(code=1)
     except (TokenExpiredError, InvalidCredentialsError, NoAuthError) as exc:
         _handle_auth_error(exc)
     except ValueError as exc:
