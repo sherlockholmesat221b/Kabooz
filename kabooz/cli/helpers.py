@@ -27,7 +27,6 @@ from rich.progress import (
 
 from ..config import QobuzConfig, load_config
 from ..exceptions import ConfigError
-from ..session import _parse_quality
 from ..url import parse_url
 
 
@@ -42,6 +41,7 @@ def _quality(s: Optional[str]) -> Optional[Quality]:
     """
     if not s:
         return None
+    from ..session import _parse_quality   # deferred: only needed when -q is passed
     try:
         return _parse_quality(s)
     except (ValueError, ConfigError) as exc:
