@@ -16,6 +16,36 @@
   them. `--refresh-credentials` forces re-derivation.
 - `StreamV2Error(APIError)` — distinguishes v2 pipeline failures from
   legacy download errors.
+- Qobuz-native lyrics provider via `/track/lyricsUrl`. Two-step:
+  signed RPC returns a pre-signed CloudFront URL, then a bare GET
+  to that URL returns the document. Handles lsync/wsync (written
+  as standard LRC, line-level timing) and plain content types.
+- `--lyrics-source {auto,qobuz,lrclib,none}` on `track`, `album`,
+  and `playlist`. Default `auto` = Qobuz first, LRCLIB fallback.
+- `--lyrics-fail-on-none` — abort if lyrics were requested but
+  none were found. `.part` file remains on disk so a retry after
+  fixing the cause resumes without re-downloading.
+- `LyricsNotFoundError(APIError)` — raised by the above.
+- `tagging.lyrics_source`, `tagging.lyrics_fail_on_none` config
+  fields.
+- Album field expansion: `url`, `popularity`, `sampleable`,
+  `displayable`, `purchasable_at`, `streamable_at`,
+  `ai_generated`, `description_language`, `area`, `catchline`,
+  and `awards` (list of `Award` dataclass). Every field in the
+  live `/album/get` response is now parsed.
+- Multi-disc albums save `cover.jpg` once at the album root
+  instead of one copy per `Disc N/` folder.
+- `description.txt` written alongside the audio at the album root
+  from `album.description`. HTML stripped, entities decoded,
+  paragraph breaks preserved. Idempotent — skipped if the file
+  already exists so user edits survive a redownload.
+- `{date}` naming placeholder renders the full
+  `release_date_original` (e.g. `2016-03-18`). `{year}` stays at
+  `YYYY` for backward compatibility.
+- Config file is chmod'd to 0600 after write. The file carries
+  `app_secret`; `OSError` is swallowed so Termux paths that reject
+  mode changes don't fail login over a permission bit the parent
+  directory already gates.
 
 ### Fixed
 
@@ -27,6 +57,48 @@
 - `download_album`: `on_track_done` fires per track instead of once
   at album end. The previous placement raised `UnboundLocalError`
   when every track failed.
+
+- Qobuz lyrics parser: content type is in `original.type`, lines
+  are in `original.lines`. The pre-fix parser looked for the type
+  name as a *key* (`original.get("lsync")`) — every call returned
+  found=False and — because `--lyrics-source auto` falls back to
+  LRCLIB — silently produced LRCLIB output. Only surfaced when
+  `--lyrics-source qobuz` was exercised in isolation.
+- `--lyrics-source` and `--lyrics-fail-on-none` silently no-op'd
+  when `tagging.fetch_lyrics=false` (default). Now rejected with
+  a `ConfigError` naming the flag and the config field to fix.
+  Same for contradictions (`--lyrics-source none` +
+  `--lyrics-fail-on-none`, `--lyrics-source` + `--no-lyrics`).
+- `album` and `playlist` rejected `--lyrics-source` /
+  `--lyrics-fail-on-none` with "No such option". Flags are now
+  present on all three download commands and their session-config
+  mutations are consistent.
+- Chunked download layout depended on `-x N` (concurrency).
+  Changing `-x` between runs (e.g. SIGINT with `-x 3`, resume
+  with `-x 2`) treated old chunk files as partial data for a
+  different layout and appended bytes at wrong offsets — silent
+  corruption that passed FLAC framing. Layout is now
+  `chunk_size_mb`-based (`_plan_chunks(total, chunk_size_bytes)`);
+  `-x` is pure concurrency control. A `.part.meta` JSON sidecar
+  records `{chunk_size_bytes, total}` and detects/clears stale
+  chunks when `chunk_size_mb` changes between runs.
+- Ctrl+C on `-x 3` required three signals. `with
+  ThreadPoolExecutor() as pool:` blocks in `__exit__` on
+  `shutdown(wait=True)` while workers finish their in-flight HTTP
+  read — up to `read_timeout` per worker. Fixed with a shared
+  `threading.Event`: workers check it at every `iter_bytes`
+  yield; the main thread sets it on `BaseException` and calls
+  `pool.shutdown(wait=False, cancel_futures=True)`. One SIGINT
+  ends the process in ~1s.
+- `DATE` / `TDRC` tags truncated `release_date_original` to `YYYY`
+  (`1965-12-03` → `1965`). Full date now written; both Vorbis
+  `DATE` and ID3v2.4 `TDRC` accept `YYYY-MM-DD`.
+- Sampling-rate unit mismatch in folder names: `/album/get`
+  returns kHz (`96`) while `/track/getFileUrl` returns Hz
+  (`96000`). Hi-res folders were `[FLAC 24bit 96000kHz]` instead
+  of `[FLAC 24bit 96kHz]` depending on which source won.
+  Normalized in `quality_tag`: values above 1000 are Hz and
+  divided by 1000.
 
 ### Internal
 
@@ -49,6 +121,22 @@
   helper), additions to `tests/test_session_streaming.py` (session
   cache miss / hit / stale retry) and `tests/test_session_downloads.py`
   (per-track isolation, per-track `on_track_done`).
+- `tests/test_lyrics_qobuz.py` (7): parser tests against the live
+  response shape, including a regression guard that a document
+  with `original.lsync` as a key returns found=False.
+- `tests/test_lyrics_dispatch.py` (6): provider-selection
+  dispatch per `source` value.
+- `tests/test_chunked_live.py` (3): `@live`, subprocess-based —
+  SIGINT requires a real process. Verifies PCM-equality across
+  `-x` values, SIGINT responsiveness, resume across `-x` change.
+- Three `@live` lyrics tests appended to
+  `tests/test_stream_v2_live.py`.
+- `tests/test_chunked_download.py`: three `_plan_chunks` tests
+  updated to the new `(total, chunk_size_bytes)` signature; three
+  more added covering truncated last chunk, chunk_size > total,
+  min chunk size, zero total.
+- `tests/test_tagger.py`: two assertions updated from `2001` to
+  `2001-03-07` — the full release date is now written.
 
 ## 0.2.0
 

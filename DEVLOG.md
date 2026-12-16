@@ -1033,3 +1033,82 @@ post-mortem so future-me does not repeat.
   both). No retry at the segment level — may want
   `httpx.HTTPTransport(retries=N)` in `segments.py` before release
   if this proves reproducible on slower networks.
+
+
+---
+
+
+### 2026-12-15
+**Author**: [sherlockholmesat221b]
+**Commits Made**: 1d33a08..fe06b48
+
+#### DONE
+- [x] Album metadata bundle: chmod 0600 on config, `{date}` naming
+      placeholder, `Album.description` parse, `html_text.py`
+      HTML→plain normalizer, `description.txt` on album root,
+      multi-disc `cover.jpg` at album root only.
+- [x] Qobuz-native lyrics provider. Two-step fetch: signed
+      `/track/lyricsUrl` RPC → pre-signed CDN URL → bare GET. Parser
+      handles `lsync`/`wsync` (LRC line-level) and `plain`.
+      `auto`/`qobuz`/`lrclib`/`none` source selection.
+- [x] `--lyrics-source` and `--lyrics-fail-on-none` flags on track,
+      album, playlist. `LyricsNotFoundError` raised before tagging;
+      `.part` preserved so a retry after fixing resumes without
+      re-downloading.
+- [x] `ConfigError` pre-flight check: reject contradictory lyrics
+      combinations instead of silently no-op'ing.
+- [x] Album field expansion: `url`, `popularity`, `sampleable`,
+      `displayable`, `purchasable_at`, `streamable_at`,
+      `ai_generated`, `description_language`, `area`, `catchline`,
+      `awards`. New `Award` dataclass in `models/common.py`.
+- [x] Chunked download: layout is now `chunk_size_mb`-based, not
+      `-x N`-based. `.part.meta` sidecar for stale-chunk detection.
+      Single-SIGINT exit via `threading.Event` + `pool.shutdown(
+      wait=False, cancel_futures=True)`.
+- [x] Full date in `DATE`/`TDRC` tags; sampling_rate unit
+      normalization in `quality_tag`.
+- [x] ~30 tests: parser regression guards, provider dispatch,
+      live chunked download (PCM equality, SIGINT timing, resume
+      across `-x` change).
+
+#### NOTES
+- `--lyrics-source` was originally on `track` only. album and
+  playlist accepted `--lyrics` but rejected the source/fail flags
+  with "No such option". Required a follow-up fix; the pre-flight
+  `_check_lyrics_config` calls had been added but were dead code
+  because typer blocked the flags before the function body ran.
+- Multiple bugs surfaced only at end-to-end verification, not in
+  tests written up-front. Parser bug in particular was hidden by
+  `auto`'s LRCLIB fallback — every previous download had
+  "working" lyrics, just from LRCLIB, never Qobuz.
+- GNU policy applied to flag semantics: `--lyrics-source` without
+  fetch was silently a no-op; now `ConfigError` says exactly which
+  flag + config field to fix. Alternative (flag implies fetch) was
+  considered and rejected — hidden coupling.
+- Chunk layout consistency: chunk boundaries depend on
+  `chunk_size_mb` (rarely changed) not `-x N` (frequently changed
+  for concurrency). Old `.part.0`..`.part.N` files from the buggy
+  code are detected and cleared (no `.meta` → assume stale).
+- `/track/lyricsUrl` response: `{"original": {"type": "lsync",
+  "lines": [{"line": "...", "start": 24750, "end": 26800}, ...]}}`.
+  `type` is the discriminator; `lines` is the content. `wsync`
+  adds `words` per line — LRC has no native word-timing syntax so
+  we write line-level only. 404 = no lyrics available (client
+  returns None, provider returns found=False, auto falls to LRCLIB).
+
+#### BUGS
+- Qobuz lyrics parser looked for `original.get("lsync")` as a key
+  instead of `original["type"] == "lsync"`. Silent
+  fall-through to LRCLIB; only detected when `--lyrics-source qobuz`
+  was run isolated.
+- `-x N` changed chunk layout → silent corruption on resume with
+  a different `-x`.
+- `ThreadPoolExecutor.__exit__` blocked on `shutdown(wait=True)` →
+  N SIGINTs for `-x N`.
+- `DATE`/`TDRC` truncated to year.
+- Sampling rate Hz-as-kHz in folder names (96000kHz).
+
+#### IDEAS
+- Preserve `qobuz-api.md`'s info about unimplemented endpoints
+  (`/track/reportStreamingStart`, `/event/reportTrackContext`)
+  somewhere if the doc is ditched — they were known but unbuilt.
