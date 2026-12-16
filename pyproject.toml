@@ -4,11 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kabooz"
-version = "0.2.0"
+version = "0.3.0"
 description = "Unofficial Qobuz API client with CLI, local library, and download pipeline"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "AGPL-3.0-or-later" }
+license = "AGPL-3.0-or-later"
+Homepage = "https://github.com/sherlockholmesat221b/kabooz"
 authors = [
     { name = "sherlockholmesat221b", email = "sherlockholmesat221b@proton.me"},
 ]
@@ -22,6 +23,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Multimedia :: Sound/Audio",
 ]
 
@@ -33,7 +35,7 @@ dependencies = [
 
 [project.optional-dependencies]
 cli = [
-    "typer>=0.9",
+    "typer>=0.9,<0.29",
     "rich>=13",
 ]
 stream = [
@@ -48,8 +50,8 @@ all = [
 ]
 
 [project.urls]
-Repository = "https://github.com/sherlockholmesat21bREBORN/kabooz"
-Issues = "https://github.com/sherlockholmesat221bREBORN/kabooz/issues"
+Repository = "https://github.com/sherlockholmesat21b/kabooz"
+Issues = "https://github.com/sherlockholmesat221b/kabooz/issues"
 
 [project.scripts]
 kabooz = "kabooz.cli:app"
