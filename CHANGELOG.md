@@ -39,6 +39,13 @@
   from `album.description`. HTML stripped, entities decoded,
   paragraph breaks preserved. Idempotent — skipped if the file
   already exists so user edits survive a redownload.
+- `kabooz info --full` on albums shows description (HTML
+  normalized to plain), awards (name · publication · date), URL,
+  popularity, and purchasable/streamable dates. Default view gains
+  three compact additions: catchline under the title when present,
+  an `★ N awards` badge when awards exist, and an `AI` marker when
+  `ai_generated` is true. Track and artist info ignore --full —
+  those types have no extended fields.
 - `{date}` naming placeholder renders the full
   `release_date_original` (e.g. `2016-03-18`). `{year}` stays at
   `YYYY` for backward compatibility.

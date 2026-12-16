@@ -44,6 +44,8 @@ def info(
         help="Entity type when passing a bare ID: album | track | artist",
     ),
     json_output: bool          = typer.Option(False, "--json", help="Output raw JSON"),
+    full:        bool          = typer.Option(False, "--full",
+        help="Include description, awards, and extended metadata (album only)"),
 ) -> None:
     """
     Display metadata for an album, track, or artist — no download.
@@ -108,15 +110,16 @@ def info(
 
     # ── Display ────────────────────────────────────────────────────────────
     if entity_type == "album":
-        _display_album_info(obj)
+        _display_album_info(obj, full=full)
     elif entity_type == "track":
         _display_track_info(obj)
     elif entity_type == "artist":
         _display_artist_info(obj)
 
-def _display_album_info(album) -> None:
+def _display_album_info(album, full: bool = False) -> None:
     from rich.panel import Panel
     from rich.text  import Text
+    from rich.markup import escape
 
     # ── Header panel ───────────────────────────────────────────────────────
     artist = album.artist.name if album.artist else ""
@@ -129,27 +132,36 @@ def _display_album_info(album) -> None:
     from ..download.naming import quality_tag
     fmt = quality_tag(album.maximum_bit_depth, album.maximum_sampling_rate)
 
-    # Build subtitle line: artist · genre · year · label
     meta_parts = [p for p in [artist, genre, year, label] if p]
     meta_line  = "  ·  ".join(meta_parts)
+
+    # Catchline: editorial one-liner, shown under the title when present.
+    catchline_line = ""
+    if album.catchline:
+        catchline_line = f"\n  [italic dim]{escape(album.catchline)}[/italic dim]"
 
     flags = []
     if album.hires:            flags.append("Hi-Res")
     if album.hires_streamable: flags.append("Hi-Res Stream")
     if album.downloadable:     flags.append("DL")
     if album.parental_warning: flags.append("Explicit")
+    if album.ai_generated:     flags.append("AI")
+    if album.awards:
+        n = len(album.awards)
+        flags.append(f"★ {n} award{'s' if n != 1 else ''}")
     flag_line = "  ".join(f"[dim]{f}[/dim]" for f in flags)
 
     goodies_line = ""
     if album.goodies:
         names = ", ".join(g.name or "file" for g in album.goodies)
-        goodies_line = f"\n  [bold]Goodies:[/bold] {len(album.goodies)} — {names}"
+        goodies_line = f"\n  [bold]Goodies:[/bold] {len(album.goodies)} — {escape(names)}"
 
-    upc_line = f"  UPC [dim]{album.upc}[/dim]" if album.upc else ""
+    upc_line = f"  UPC [dim]{escape(album.upc)}[/dim]" if album.upc else ""
 
     header = (
-        f"[bold]{album.display_title}[/bold]\n"
-        f"  {meta_line}\n"
+        f"[bold]{escape(album.display_title)}[/bold]"
+        f"{catchline_line}\n"
+        f"  {escape(meta_line)}\n"
         f"  [cyan]{fmt}[/cyan]  ·  "
         f"{album.tracks_count} track{'s' if album.tracks_count != 1 else ''}  ·  "
         f"{_fmt_dur(album.duration)}"
@@ -158,6 +170,54 @@ def _display_album_info(album) -> None:
         + goodies_line
     )
     console.print(Panel(header, expand=False, border_style="cyan"))
+
+    # ── Description (--full only) ──────────────────────────────────────────
+    if full and album.description:
+        from ..download.html_text import normalize_to_plain
+        desc = normalize_to_plain(album.description).rstrip("\n")
+        if desc:
+            lang = (
+                f" ({escape(album.description_language)})"
+                if album.description_language else ""
+            )
+            console.print(Panel(
+                escape(desc),
+                title=f"[bold]Description{lang}[/bold]",
+                expand=False,
+                border_style="dim",
+            ))
+
+    # ── Extended metadata (--full only) ────────────────────────────────────
+    if full:
+        extras_lines = []
+        if album.url:
+            extras_lines.append(f"[dim]URL:[/dim] {escape(album.url)}")
+        if album.popularity:
+            extras_lines.append(f"[dim]Popularity:[/dim] {album.popularity}")
+        if album.purchasable_at:
+            extras_lines.append(
+                f"[dim]Purchasable:[/dim] {_fmt_unix_date(album.purchasable_at)}"
+            )
+        if album.streamable_at:
+            extras_lines.append(
+                f"[dim]Streamable:[/dim] {_fmt_unix_date(album.streamable_at)}"
+            )
+        if album.awards:
+            extras_lines.append("[dim]Awards:[/dim]")
+            for a in album.awards:
+                pub = f" · {escape(a.publication_name)}" if a.publication_name else ""
+                when = (
+                    f" · {_fmt_unix_date(a.awarded_at)}"
+                    if a.awarded_at else ""
+                )
+                extras_lines.append(f"  • {escape(a.name)}{pub}{when}")
+        if extras_lines:
+            console.print(Panel(
+                "\n".join(extras_lines),
+                title="[bold]Metadata[/bold]",
+                expand=False,
+                border_style="dim",
+            ))
 
     # ── Track listing ──────────────────────────────────────────────────────
     if not album.tracks or not album.tracks.items:
@@ -258,3 +318,13 @@ def _display_artist_info(artist) -> None:
 
     console.print(table)
     console.print(f"[dim]ID: {artist.id}[/dim]")
+
+def _fmt_unix_date(ts: Optional[int]) -> str:
+    """Format a unix timestamp as YYYY-MM-DD UTC. Returns '' on None/zero."""
+    if not ts:
+        return ""
+    from datetime import datetime, timezone
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    except (ValueError, OSError):
+        return str(ts)
