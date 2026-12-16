@@ -14,7 +14,6 @@ from ..config import (
     _CONFIG_PATH, _SESSION_PATH, save_config, update_config,
 )
 from ..exceptions import ConfigError
-from ..session import QobuzSession
 
 
 @app.command()
@@ -91,6 +90,7 @@ def login(
         raise typer.Exit(code=1)
 
     if cfg.local_data.auto_sync_favorites and not cfg.credentials.pool:
+        from ..session import QobuzSession   # deferred: not needed for --help or non-auto-sync logins
         console.print("[dim]Syncing favorites to local store…[/dim]")
         try:
             s      = QobuzSession.from_client(client, cfg)

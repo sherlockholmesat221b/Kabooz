@@ -28,7 +28,6 @@ from .helpers import (
     console, err_console, _fmt_dur, _handle_auth_error,
 )
 
-from ..download.naming import quality_tag
 from ..exceptions import (
     APIError, NotFoundError,
     TokenExpiredError, InvalidCredentialsError, NoAuthError,
